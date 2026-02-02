@@ -1,0 +1,56 @@
+"Name","Version","License","URL"
+
+"python","3.10.13","PSF License Version 2 and the Zero-Clause BSD license","https://www.python.org"
+"matplotlib","3.10.0","Python Software Foundation License","https://matplotlib.org"
+"numpy","1.26.4","BSD License","https://numpy.org"
+"opencv-python","4.11.0.86","Apache Software License","https://github.com/opencv/opencv-python"
+"pandas","2.2.3","BSD License","https://pandas.pydata.org"
+"pillow","11.1.0","CMU License (MIT-CMU)","https://python-pillow.github.io"
+"pytorch-lightning","2.5.0.post0","Apache Software License","https://github.com/Lightning-AI/lightning"
+"scikit-learn","1.6.1","BSD License","https://scikit-learn.org"
+"tensorboard","2.10.0","Apache Software License","https://github.com/tensorflow/tensorboard"
+"torch","2.10.0.dev20251026+cu126","BSD-3-Clause","https://pytorch.org"
+"torchvision","0.25.0.dev20251026+cu126","BSD","https://github.com/pytorch/vision"
+"torchmetrics","1.4.0.post0","Apache Software License","https://github.com/Lightning-AI/torchmetrics"
+"tqdm","4.67.1","MIT License; Mozilla Public License 2.0 (MPL 2.0)","https://tqdm.github.io"
+
+_______________________________________________________________________________________________
+
+Open Source Software-Komponenten Bachelorarbeit
+
+Python "3.10.13" - PSF License Version 2 and the Zero-Clause BSD license
+
+Python Deep Learning & Machine Learning
+    PyTorch - Deep Learning Framework
+    torchvision - Computer Vision Bibliothek mit vortrainierten Modellen
+    torchmetrics - Metriken für PyTorch Modelle
+    torchinfo - Modell-Informationen und Statistiken
+    scikit-learn - Machine Learning Bibliothek
+    TensorBoard - Visualisierung von Trainingsmetriken
+
+Bildverarbeitung & Computer Vision
+    Pillow - Python Imaging Library
+    OpenCV - Computer Vision Bibliothek
+    NumPy
+
+Datenverarbeitung & Visualisierung
+    pandas - Datenanalyse und CSV-Verarbeitung
+    matplotlib - Plotting und Visualisierung
+    tqdm
+
+LaTeX-Komponenten lizensiert unter LPPL (LaTeX Project Public License)
+
+Verwendete CNN-Architekturen (aus torchvision.models)
+    ResNet
+    AlexNet
+    GoogLeNet
+    SqueezeNet
+    MobileNet_V3
+    ConvNeXt
+    (nicht aus torchvision.models)
+    DeepTEN - (MIT License) https://github.com/zhanghang1989/PyTorch-Encoding
+
+Open Source Software-Komponenten HIWI-Job (wie Bachelorarbeit mit zusätzlich: )
+
+Verwendete CNN-Architekturen (aus torchvision.models)
+    EfficientNet

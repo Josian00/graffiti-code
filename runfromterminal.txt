@@ -1,0 +1,5 @@
+C:\Users\josia\anaconda3\envs\bachelorarbeit\python C:\Users\josia\VorarbeitVonMarcsUni\ijcnn2024-inkjet-classification\train.py --config=src\configs\mlp_base.py
+
+C:\Users\josia\anaconda3\envs\bachelorarbeit\Scripts/pip
+
+C:\Users\josia\anaconda3\envs\bachelorarbeit\Scripts/tensorboard --logdir=C:\Users\josia\Bachelorarbeit\Bachelorarbeit\runs

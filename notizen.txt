@@ -1,0 +1,71 @@
+unbedrucktes papier ist häufig bei den 1 dollar scheinen jedoch nur teilweise gelabelt was vermutlich zur schlechten performance führt => eventuell aus dem Training herausnehmen 
+gaussian noise verschlechtert die performance um ein paar prozent warum ist noch nicht ganz klar
+
+
+DEEPTEN
+Hochdruck: TN=19056, FP=172, FN=421, TP=2901
+Intaglio: TN=5302, FP=199, FN=521, TP=16528
+Offset / Letterset: TN=8415, FP=632, FN=302, TP=13201
+unbedrucktes Papier: TN=17907, FP=646, FN=690, TP=3307
+                     precision    recall  f1-score   support
+
+          Hochdruck       0.94      0.87      0.91      3322
+           Intaglio       0.99      0.97      0.98     17049
+ Offset / Letterset       0.95      0.98      0.97     13503
+unbedrucktes Papier       0.84      0.83      0.83      3997
+
+          micro avg       0.96      0.95      0.95     37871
+          macro avg       0.93      0.91      0.92     37871
+       weighted avg       0.96      0.95      0.95     37871
+        samples avg       0.96      0.96      0.95     37871
+
+Resnet18
+Hochdruck: TN=19008, FP=220, FN=391, TP=2931
+Intaglio: TN=5387, FP=114, FN=660, TP=16389
+Offset / Letterset: TN=8633, FP=414, FN=643, TP=12860
+unbedrucktes Papier: TN=17617, FP=936, FN=449, TP=3548
+                     precision    recall  f1-score   support
+
+          Hochdruck       0.93      0.88      0.91      3322
+           Intaglio       0.99      0.96      0.98     17049
+ Offset / Letterset       0.97      0.95      0.96     13503
+unbedrucktes Papier       0.79      0.89      0.84      3997
+
+          micro avg       0.95      0.94      0.95     37871
+          macro avg       0.92      0.92      0.92     37871
+       weighted avg       0.96      0.94      0.95     37871
+        samples avg       0.96      0.95      0.95     37871
+
+Resnet50
+Hochdruck: TN=19033, FP=195, FN=327, TP=2995
+Intaglio: TN=5328, FP=173, FN=456, TP=16593
+Offset / Letterset: TN=8606, FP=441, FN=342, TP=13161
+unbedrucktes Papier: TN=17915, FP=638, FN=510, TP=3487
+                     precision    recall  f1-score   support
+
+          Hochdruck       0.94      0.90      0.92      3322
+           Intaglio       0.99      0.97      0.98     17049
+ Offset / Letterset       0.97      0.97      0.97     13503
+unbedrucktes Papier       0.85      0.87      0.86      3997
+
+          micro avg       0.96      0.96      0.96     37871
+          macro avg       0.94      0.93      0.93     37871
+       weighted avg       0.96      0.96      0.96     37871
+        samples avg       0.97      0.96      0.96     37871
+
+Convnext
+Hochdruck: TN=18999, FP=229, FN=304, TP=3018
+Intaglio: TN=5380, FP=121, FN=513, TP=16536
+Offset / Letterset: TN=8710, FP=337, FN=282, TP=13221
+unbedrucktes Papier: TN=18056, FP=497, FN=444, TP=3553
+                     precision    recall  f1-score   support
+
+          Hochdruck       0.93      0.91      0.92      3322
+           Intaglio       0.99      0.97      0.98     17049
+ Offset / Letterset       0.98      0.98      0.98     13503
+unbedrucktes Papier       0.88      0.89      0.88      3997
+
+          micro avg       0.97      0.96      0.96     37871
+          macro avg       0.94      0.94      0.94     37871
+       weighted avg       0.97      0.96      0.96     37871
+        samples avg       0.97      0.97      0.96     37871

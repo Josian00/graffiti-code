@@ -1,0 +1,36 @@
+Open Source Software-Komponenten Bachelorarbeit
+
+Python Deep Learning & Machine Learning
+    PyTorch - Deep Learning Framework
+    torchvision - Computer Vision Bibliothek mit vortrainierten Modellen
+    torchmetrics - Metriken für PyTorch Modelle
+    torchinfo - Modell-Informationen und Statistiken
+    scikit-learn - Machine Learning Bibliothek
+    TensorBoard - Visualisierung von Trainingsmetriken
+
+Bildverarbeitung & Computer Vision
+    Pillow - Python Imaging Library
+    OpenCV - Computer Vision Bibliothek
+    NumPy
+
+Datenverarbeitung & Visualisierung
+    pandas - Datenanalyse und CSV-Verarbeitung
+    matplotlib - Plotting und Visualisierung
+    tqdm
+
+LaTeX-Komponenten lizensiert unter LPPL (LaTeX Project Public License)
+
+Verwendete CNN-Architekturen (aus torchvision.models)
+    ResNet (ResNet18, ResNet50)
+    AlexNet
+    GoogLeNet
+    SqueezeNet
+    MobileNet_V3
+    ConvNeXt
+
+    DeepTEN - https://github.com/zhanghang1989/PyTorch-Encoding
+
+Open Source Software-Komponenten HIWI-Job (wie Bachelorarbeit mit zusätzlich: )
+
+Verwendete CNN-Architekturen (aus torchvision.models)
+    EfficientNet
