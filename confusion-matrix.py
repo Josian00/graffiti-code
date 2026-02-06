@@ -11,11 +11,11 @@ from torch.utils.data import DataLoader
 from tqdm import tqdm
 from deepten import DeepTEN
 
-model_name = "efficientnet"  # Change this to the desired model name
+model_name = "convnext_tiny"  # Change this to the desired model name
 NUM_CLASSES = 4 # Adjust based on your dataset
-model_state_dict_path = 'models_paper/efficientnetl_best_paper_test2_corrected.pth'
+model_state_dict_path = 'models_paper/convnext_tiny_best_paper_test2_corrected.pth'
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-dataset_path = "F:/paper_crops_30_validation_corrected_512/labels.csv"
+dataset_path = "F:/paper_crops_30_validation_corrected/labels.csv"
 class_names = ['Dry-Toner', 'Liquid-Toner', 'Offset', 'Inkjet'] #["Hochdruck", "Hochdruck - Nummerierung", "Intaglio", "Intaglio - OVI", "Intaglio - Portrait", "Offset / Letterset", "unbedrucktes Papier"]#['Indigo', 'Toner', 'Offset-Security', 'Offset-Kommerziell']#["Hochdruck", "Intaglio", "Offset / Letterset", "unbedrucktes Papier"]#["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25"] #class_names = ["Hochdruck", "Hochdruck - Nummerierung", "Intaglio", "Intaglio - OVI", "Intaglio - Portrait", "Offset / Letterset", "unbedrucktes Papier"]
 multilabel = True
 
