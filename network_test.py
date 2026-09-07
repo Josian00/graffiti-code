@@ -180,7 +180,7 @@ def train_loop(dataloader, model, loss_fn, optimizer, epoch, scheduler, cfg: Con
 
     total_loss, correct = 0, 0
 
-    for batch, (X, y) in tqdm(enumerate(dataloader), total=len(dataloader), desc="Training", colour="cyan"):
+    for batch, (X, y) in tqdm(enumerate(dataloader), total=len(dataloader), desc="Training", colour="cyan", mininterval=50, maxinterval=100):
         X, y = X.to(device), y.to(device)
         pred = model(X)
         loss = loss_fn(pred, y)
@@ -230,7 +230,7 @@ def test_loop(dataloader, model, loss_fn, epoch, cfg: Config, writer: SummaryWri
     test_loss, correct = 0, 0
     
     with torch.no_grad():
-        for batch, (X, y) in tqdm(enumerate(dataloader), total=len(dataloader), desc="Testing", colour="green"):
+        for batch, (X, y) in tqdm(enumerate(dataloader), total=len(dataloader), desc="Testing", colour="green", mininterval=10, maxinterval=100):
             X, y = X.to(device), y.to(device)
             pred = model(X)
             test_loss += loss_fn(pred, y).item()

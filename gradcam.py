@@ -11,15 +11,16 @@ from create_newdataset import LazyCropDataset, LazyMultiLabelCropDataset
 import matplotlib.pyplot as plt
 import numpy as np
 import cv2
+import timm
 
 # Setup
 multilabel = True
-dataset_path = "F:/paper_crops_30_validation_corrected/labels.csv"
-model_state_dict_path = 'models_paper/deepten_best_paper_test2_corrected.pth'
+dataset_path = "F:\paper+_crops_50_validation_final\labels.csv"
+model_state_dict_path = "models_paper/swint_best_paper+_100-30-30_final.pth"
 NUM_CLASSES = 4  # Adjust based on your dataset
-model_name = "deepten"  # Change this to the desired model name
+model_name = "swint"  # Change this to the desired model name
 Image.MAX_IMAGE_PIXELS = None
-img_index = 3439 #8459#5859#5856#5800#21000#11000#3000#186
+img_index = 627#557#116 #8459#5859#5856#5800#21000#11000#3000#186
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 
@@ -37,10 +38,12 @@ def main():
         "squeezenet": lambda: _init_squeezenet(),
         "alexnet": lambda: _init_alexnet(),
         "convnext_tiny": lambda: _init_convnext(),
-        "swin_v2_t": lambda: _init_swin(),
         "vit": lambda: _init_vit(),
         "deepten": lambda: _init_deepten(),
-        "efficientnet": lambda: _init_efficientnet()
+        "efficientnet": lambda: _init_efficientnet(),
+        "swint": lambda: _init_swint(),
+        "deit": lambda: _init_deit(),
+        "dino": lambda: _init_dino(),
     }
 
     try:
@@ -85,10 +88,17 @@ def main():
     activations = []
 
     def save_gradient(module, grad_input, grad_output):
-        gradients.append(grad_output[0])
+        # Ensure we are getting the actual tensor
+        if isinstance(grad_output, tuple):
+            gradients.append(grad_output[0].detach())
+        else:
+            gradients.append(grad_output.detach())
 
     def save_activation(module, input, output):
-        activations.append(output)
+        if isinstance(output, tuple):
+            activations.append(output[0].detach())
+        else:
+            activations.append(output.detach())
 
     # Find the target layer automatically based on model_name
     try:
@@ -123,13 +133,23 @@ def main():
         loss = output[0, class_idx]
         loss.backward()
 
-        # Grad-CAM
         grad = gradients[0]
         act = activations[0]
-        gradcam_map = (grad * act).sum(dim=1).squeeze()
+
+        # Apply reshape if it's a transformer
+        if "deit" in model_name or "swin" in model_name:
+            grad = transformer_reshape_transform(grad, model_name)
+            act = transformer_reshape_transform(act, model_name)
+
+        # Standard Grad-CAM calculation:
+        # 1. Global Average Pool the gradients to get 'importance weights'
+        weights = torch.mean(grad, dim=(2, 3), keepdim=True)
+        # 2. Weighted sum of activations
+        gradcam_map = torch.sum(weights * act, dim=1).squeeze()
+        
+        # 3. ReLU and Normalize
         gradcam_map = F.relu(gradcam_map).detach().cpu().numpy()
-        gradcam_map -= gradcam_map.min()
-        gradcam_map /= gradcam_map.max() + 1e-8
+        gradcam_map = 1.0 - (gradcam_map / (gradcam_map.max() + 1e-8))
         gradcam_map_resized = cv2.resize(gradcam_map, (224, 224))
         gradcam_colormap = cv2.applyColorMap(np.uint8(255 * gradcam_map_resized), cv2.COLORMAP_JET)
         gradcam_colormap = cv2.cvtColor(gradcam_colormap, cv2.COLOR_BGR2RGB)
@@ -203,12 +223,6 @@ def _init_convnext():
     model.load_state_dict(torch.load(model_state_dict_path, weights_only=True))
     return model.to(device)
 
-def _init_swin():
-    model = swin_v2_t(weights="DEFAULT")
-    model.head = nn.Linear(model.head.in_features, NUM_CLASSES)
-    model.load_state_dict(torch.load(model_state_dict_path, weights_only=True))
-    return model.to(device)
-
 def _init_vit():
     model = vision_transformer.vit_b_16(weights=vision_transformer.ViT_B_16_Weights.IMAGENET1K_V1).to(device)
     model.heads.head = nn.Linear(model.heads.head.in_features, NUM_CLASSES)
@@ -225,6 +239,51 @@ def _init_efficientnet():
     model.classifier[1] = nn.Linear(model.classifier[1].in_features, NUM_CLASSES)
     model.load_state_dict(torch.load(model_state_dict_path, weights_only=True))
     return model.to(device)
+
+def _init_swint():
+    model = swin_v2_t(weights="DEFAULT")
+    model.head = nn.Linear(model.head.in_features, NUM_CLASSES)
+    model.load_state_dict(torch.load(model_state_dict_path, weights_only=True))
+    return model.to(device)
+
+def _init_deit():
+    model = timm.create_model('deit_tiny_patch16_224', pretrained=True)
+    model.head = nn.Linear(model.head.in_features, NUM_CLASSES)
+    model.load_state_dict(torch.load(model_state_dict_path, weights_only=True))
+    model = model.to(device)
+    return model
+
+def _init_dino():
+    model = timm.create_model('vit_small_plus_patch16_dinov3_qkvb.lvd1689m', pretrained=True)
+    model.reset_classifier(num_classes=NUM_CLASSES, global_pool='token')
+    model = model.to(device)
+    return model
+
+def transformer_reshape_transform(tensor, model_name):
+    """
+    Reshapes DeiT/Swin tokens into a 2D spatial grid for Grad-CAM.
+    """
+    # Check if the tensor is already 4D (B, H, W, C) like in Torchvision Swin
+    if len(tensor.shape) == 4:
+        # Swin usually comes out as [B, H, W, C]
+        # We just need to permute to [B, C, H, W]
+        return tensor.permute(0, 3, 1, 2)
+
+    # Handle 3D tensors [B, N, C] (Like DeiT or ViT)
+    if len(tensor.shape) == 3:
+        b, n, c = tensor.shape
+        if "deit" in model_name or "vit" in model_name:
+            # Remove CLS token and reshape
+            grid_size = int(np.sqrt(n - 1)) 
+            result = tensor[:, 1:, :].reshape(b, grid_size, grid_size, c)
+            return result.permute(0, 3, 1, 2)
+        else:
+            # Generic 3D reshape for other transformers
+            grid_size = int(np.sqrt(n))
+            result = tensor.reshape(b, grid_size, grid_size, c)
+            return result.permute(0, 3, 1, 2)
+
+    return tensor
 
 def get_target_layer(model, model_name):
     """
@@ -254,9 +313,6 @@ def get_target_layer(model, model_name):
         # Target the last CNBlock in the last stage
         return model.features[-1][-1] 
         
-    elif model_name == "swin_v2_t":
-        # For transformers, target the output of the final block's norm layer
-        return model.features[-1].blocks[-1].norm2
         
     elif model_name == "vit":
         # For ViT, target the final layer norm in the encoder
@@ -265,6 +321,15 @@ def get_target_layer(model, model_name):
     elif model_name == "efficientnet":
         # Target the last MBConv block in the features
         return model.features[-1]
+    
+    elif model_name == "swint":
+        # Torchvision SwinV2: features -> [0,1,2,3,4,5,6,7]
+        # Stage 7 is the last stage, containing the final blocks.
+        return model.features[-1][-1].norm1
+        
+    elif model_name == "deit":
+        # For timm deit_tiny: model.blocks is a Sequential list
+        return model.blocks[-1].norm2
         
     elif model_name == "deepten":
         # --- Attempt to auto-find for DeepTEN ---
@@ -289,6 +354,6 @@ def get_target_layer(model, model_name):
 if __name__ == "__main__":
     while(True):
         main()
-        img_index = random.randint(0, 3450)
+        img_index = random.randint(0, 10000)
         print(f"Next image index: {img_index}")
     

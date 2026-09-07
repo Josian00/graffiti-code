@@ -49,6 +49,7 @@ class CropConfig:
     crop_height: int = 1024
     crops_per_image: int = 30
     analyze: bool = True
+    savejpg: bool = True
     activity_threshold: float = 5.0
     roi_left: int = 1000
     roi_top: int = 1000
@@ -105,6 +106,8 @@ def worker_run(cfg: CropConfig, queue: Queue, stop_event: threading.Event):
         image_paths = df[0].tolist()
         class_lists = [str(x).replace(" ", "").split(";") for x in df[1].tolist()]
         unique_classes = sorted({cls for sublist in class_lists for cls in sublist})
+        if unique_classes.__len__() < 4:
+            unique_classes= ['Dry-Toner-Xerograhy','Liquid-Toner-Xerography','Wet-Offset(Security)','Drop-On-Demand-Inkjet']
 
         label_to_idx = {cls: i for i, cls in enumerate(unique_classes)}
         metadata = []
@@ -148,6 +151,10 @@ def worker_run(cfg: CropConfig, queue: Queue, stop_event: threading.Event):
                     ROI_RIGHT = cfg.roi_right
                     ROI_BOTTOM = cfg.roi_bottom
                     while saved < cfg.crops_per_image:
+                        if ROI_RIGHT == 0:
+                            ROI_RIGHT = w
+                        if ROI_BOTTOM == 0:
+                            ROI_BOTTOM = h    
                         left = random.randint(ROI_LEFT, max(ROI_LEFT, ROI_RIGHT - cfg.crop_width))
                         top = random.randint(ROI_TOP, max(ROI_TOP, ROI_BOTTOM - cfg.crop_height))
                         right = left + cfg.crop_width
@@ -161,6 +168,9 @@ def worker_run(cfg: CropConfig, queue: Queue, stop_event: threading.Event):
                         if is_active_crop(crop, threshold=cfg.activity_threshold) and not is_overlapping(box, coords, prev_boxes=prev_coords_dict, image_id=image_id):
                             crop_tensor = to_tensor(crop)
                             path = f"{cfg.target_dir}/crop_{counter:06d}.pt"
+                            if(cfg.savejpg):
+                                pathjpg = f"{cfg.target_dir}/crop_{counter:06d}{class_list}.jpg"
+                                crop.save(pathjpg)
                             torch.save(crop_tensor, path)
                             # build multi-hot vector
                             label_vec = [0.0] * len(label_to_idx)
@@ -213,6 +223,7 @@ def build_window(default_cfg: CropConfig):
         [sg.Text('Crop size (w,h):'), sg.Input(str(default_cfg.crop_width), key='crop_width', size=(6,1)), sg.Input(str(default_cfg.crop_height), key='crop_height', size=(6,1))],
         [sg.Text('Crops per image:'), sg.Input(str(default_cfg.crops_per_image), key='crops_per_image', size=(6,1))],
         [sg.Checkbox('Save overlay for preview', default=default_cfg.analyze, key='analyze')],
+        [sg.Checkbox('Save as jpg', default=default_cfg.savejpg, key='savejpg')],
         [sg.Text('Activity threshold:'), sg.Input(str(default_cfg.activity_threshold), key='activity_threshold', size=(6,1))],
         [sg.Text('ROI Left,Top,Right,Bottom:')],
         [sg.Input(str(default_cfg.roi_left), key='roi_left', size=(6,1)), sg.Input(str(default_cfg.roi_top), key='roi_top', size=(6,1)),
@@ -270,6 +281,7 @@ def main():
             window['crop_height'].update(default_cfg.crop_height)
             window['crops_per_image'].update(default_cfg.crops_per_image)
             window['analyze'].update(default_cfg.analyze)
+            window['savejpg'].update(default_cfg.savejpg)
             window['activity_threshold'].update(default_cfg.activity_threshold)
             window['roi_left'].update(default_cfg.roi_left)
             window['roi_top'].update(default_cfg.roi_top)
@@ -289,6 +301,7 @@ def main():
                 crop_height=int(values['crop_height']),
                 crops_per_image=int(values['crops_per_image']),
                 analyze=bool(values['analyze']),
+                savejpg=bool(values['savejpg']),
                 activity_threshold=float(values['activity_threshold']),
                 roi_left=int(values['roi_left']),
                 roi_top=int(values['roi_top']),

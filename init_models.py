@@ -1,6 +1,7 @@
 from torchvision.models import resnet18, resnet50, googlenet, mobilenet_v3_large, squeezenet1_1, alexnet, AlexNet_Weights, convnext, swin_v2_t, vision_transformer, efficientnet
 from torch import nn
 from deepten import DeepTEN
+import timm
 
 def _init_resnet50(device, NUM_CLASSES):
     model = resnet50()
@@ -66,6 +67,18 @@ def _init_swint(device, NUM_CLASSES):
     model = model.to(device)
     return model
 
+def _init_deit(device, NUM_CLASSES):
+    model = timm.create_model('deit_tiny_patch16_224', pretrained=True)
+    model.head = nn.Linear(model.head.in_features, NUM_CLASSES)
+    model = model.to(device)
+    return model
+
+def _init_dino(device, NUM_CLASSES):
+    model = timm.create_model('vit_small_plus_patch16_dinov3_qkvb.lvd1689m', pretrained=True)
+    model.reset_classifier(num_classes=NUM_CLASSES, global_pool='token')
+    model = model.to(device)
+    return model
+
 model_zoo = {
     "resnet50": lambda device, NUM_CLASSES: _init_resnet50(device, NUM_CLASSES),
     "resnet18": lambda device, NUM_CLASSES: _init_resnet18(device, NUM_CLASSES),
@@ -74,9 +87,10 @@ model_zoo = {
     "squeezenet": lambda device, NUM_CLASSES: _init_squeezenet(device, NUM_CLASSES),
     "alexnet": lambda device, NUM_CLASSES: _init_alexnet(device, NUM_CLASSES),
     "convnext_tiny": lambda device, NUM_CLASSES: _init_convnext(device, NUM_CLASSES),
-    "swin_v2_t": lambda device, NUM_CLASSES: _init_swin(device, NUM_CLASSES),
     "vit": lambda device, NUM_CLASSES: _init_vit(device, NUM_CLASSES),
     "deepten": lambda device, NUM_CLASSES: _init_deepten(device, NUM_CLASSES),
     "efficientnet": lambda device, NUM_CLASSES: _init_efficientnet(device, NUM_CLASSES),
-    "swint": lambda device, NUM_CLASSES: _init_swint(device, NUM_CLASSES)
+    "swint": lambda device, NUM_CLASSES: _init_swint(device, NUM_CLASSES),
+    "deit": lambda device, NUM_CLASSES: _init_deit(device, NUM_CLASSES),
+    "dino": lambda device, NUM_CLASSES: _init_dino(device, NUM_CLASSES)
     }

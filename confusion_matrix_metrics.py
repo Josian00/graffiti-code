@@ -23,12 +23,20 @@ import time
 from torchinfo import summary
 # ------------------------------------------
 
+#overload dataset class to return path of img
+class CropDatasetWithPath(LazyMultiLabelCropDataset):
+    def __getitem__(self, idx):
+        image, target = super().__getitem__(idx)
+
+        img_path = self.df.iloc[idx, 0]
+        return image, target, img_path
+
 # --- Backwards-compatible module-level defaults ---
-model_name = "convnext_tiny"  # Change this to the desired model name
+model_name = "swint"  # Change this to the desired model name
 NUM_CLASSES = 4 # Adjust based on your dataset
-model_state_dict_path = 'models_paper/convnext_tiny_best_paper_test2_corrected.pth'
+model_state_dict_path = 'models_paper/swint_best_paper+_100-30-30_final.pth'
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-dataset_path = "F:/paper_crops_30_validation_corrected/labels.csv"
+dataset_path = "F:/mobile_x25_10_112/labels.csv"
 class_names = ['Dry-Toner', 'Liquid-Toner', 'Offset', 'Inkjet']
 multilabel = True
 
@@ -38,11 +46,11 @@ BATCH_SIZE = 8
 
 @dataclass
 class EvalConfig:
-    model_name: str = 'convnext_tiny'
+    model_name: str = 'swint'
     NUM_CLASSES: int = 4
-    model_state_dict_path: str = 'models_paper/convnext_tiny_best_paper_test2_corrected.pth'
+    model_state_dict_path: str = 'models_paper/swint_best_paper+_100-30-30_final.pth'
     device: torch.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    dataset_path: str = 'F:/paper_crops_30_validation_corrected/labels.csv'
+    dataset_path: str = 'F:/mobile_x25_10_112/labels.csv'
     class_names: List[str] = None
     multilabel: bool = True
     IMG_SIZE: int = 224
@@ -187,10 +195,11 @@ def main(cfg: EvalConfig = EvalConfig()):
         transforms.ToTensor(),
         transforms.Normalize(mean=[0.485, 0.456, 0.406],
                              std=[0.229, 0.224, 0.225])
+        #,transforms.Resize((224,224), transforms.InterpolationMode.BICUBIC, antialias=True)
     ])
 
     if cfg.multilabel:
-        dataset = LazyMultiLabelCropDataset(csv_file=cfg.dataset_path, transform=transform_test)
+        dataset = CropDatasetWithPath(csv_file=cfg.dataset_path, transform=transform_test)
     else:
         dataset = LazyCropDataset(csv_file=cfg.dataset_path, transform=transform_test)
     # Use cfg.BATCH_SIZE for the DataLoader
@@ -203,21 +212,26 @@ def main(cfg: EvalConfig = EvalConfig()):
     # Evaluation loop
     print("Starting model evaluation on dataset...")
     if cfg.multilabel:
-        with torch.no_grad():
-            for images, targets in tqdm(dataloader, total=len(dataloader), desc="Evaluating"):
-                images = images.to(device)
-                targets = targets.to(device).float()
+        with open('crop_predictions.txt', "w") as f:
+            with torch.no_grad():
+                for images, targets, img_paths in tqdm(dataloader, total=len(dataloader), desc="Evaluating", mininterval=50, maxinterval=100):
+                    images = images.to(device)
+                    targets = targets.to(device).float()
 
-                pred = model(images)
-                probs = torch.sigmoid(pred)
-                pred_labels = (probs > 0.5).int()
-                
-                all_probs.append(probs.cpu().numpy())
-                all_preds.append(pred_labels.cpu().numpy())
-                all_targets.append(targets.cpu().numpy())
+                    pred = model(images)
+                    probs = torch.sigmoid(pred)
+                    pred_labels = (probs > 0.5).int()
+                    
+                    all_probs.append(probs.cpu().numpy())
+                    all_preds.append(pred_labels.cpu().numpy())
+                    all_targets.append(targets.cpu().numpy())
+
+                    for i in range(len(img_paths)):
+                        is_correct = np.array_equal(pred_labels.cpu().numpy()[i], targets.cpu().numpy()[i])
+                        f.write(f"{img_paths[i]}: correct, Targets:{list(targets.cpu().numpy()[i])}, Predictions:{list(pred_labels.cpu().numpy()[i])}\n" if is_correct else f"{img_paths[i]}: incorrect, Targets:{list(targets.cpu().numpy()[i])}, Predictions:{list(pred_labels.cpu().numpy()[i])}\n")
     else:
         with torch.no_grad():
-            for images, targets in tqdm(dataloader, total=len(dataloader), desc="Evaluating"):
+            for images, targets in tqdm(dataloader, total=len(dataloader), desc="Evaluating", mininterval=50, maxinterval=100):
                 images = images.to(device)
                 targets = targets.to(device).float() # Kept as float, but converted to long for one_hot
 
@@ -265,7 +279,6 @@ def main(cfg: EvalConfig = EvalConfig()):
     print("Classification Report")
     print("="*30)
     print(classification_report(all_targets, all_preds, target_names=cfg.class_names, zero_division=0, digits=4))
-
 
 if __name__ == "__main__":
     main()

@@ -32,25 +32,25 @@ class QueueWriter:
 DEFAULT_TRAINING_PARAMS = {
     'learning_rate': 1e-4,
     'batch_size': 16,
-    'log_dir': 'paper/SwinT/test_2-100-30_corrected',
+    'log_dir': 'paper/EfficientNet/paper+_100-30-30_final',
     'NUM_CLASSES': 4,
     'epochs': 9999,
     'patience': 15,
     'weights': True,
     'multilabel': True,
-    'model_name': 'swint',
-    'model_save_path': 'models_paper/swint_paper_test2_corrected.pth',
-    'model_state_dict_save_path': 'models_paper/swint_best_paper_test2_corrected.pth',
-    'dataset_csv_path': 'F:/paper_crops_100_corrected/labels.csv',
-    'test_dataset_csv_path': 'F:/paper_crops_30_test_corrected/labels.csv',
+    'model_name': 'efficientnet',
+    'model_save_path': 'models_paper/efficientnet_paper+_100-30-30_final.pth',
+    'model_state_dict_save_path': 'models_paper/efficientnet_best_paper+_100-30-30_final.pth',
+    'dataset_csv_path': 'F:/paper+_crops_100_final/labels.csv',
+    'test_dataset_csv_path': 'F:/paper+_crops_30-test_final/labels.csv',
 }
 
 # Default parameters for Evaluation
 DEFAULT_EVAL_PARAMS = {
     'model_name': 'swint',
     'NUM_CLASSES': 4,
-    'model_state_dict_path': 'models_paper/swint_best_paper_test1_corrected.pth',
-    'dataset_path': 'F:/paper_crops_30_validation_corrected/labels.csv',
+    'model_state_dict_path': 'models_paper/swint_best_paper+_100-30-30_final.pth',
+    'dataset_path': 'F:/paper+_crops_30-validation/labels.csv',
     'class_names': 'Dry-Toner,Liquid-Toner,Offset,Inkjet',
     'multilabel': True,
     'IMG_SIZE': 224,
@@ -78,7 +78,7 @@ def create_training_tab():
         [sg.Text('Model Name:', size=(20, 1)), 
          sg.Combo(['resnet50', 'resnet18', 'googlenet', 'mobilenet_v3', 'squeezenet', 
                    'alexnet', 'convnext_tiny', 'swin_v2_t', 'vit', 'deepten', 
-                   'efficientnet', 'swint'], 
+                   'efficientnet', 'swint', 'deit', 'dino'], 
                   default_value=DEFAULT_TRAINING_PARAMS['model_name'], key='model_name', size=(27, 1))],
         
         [sg.Text('_' * 80)],
@@ -113,8 +113,8 @@ def create_evaluation_tab():
     layout = [
         [sg.Text('Model Name:', size=(20, 1)), 
          sg.Combo(['resnet50', 'resnet18', 'googlenet', 'mobilenet_v3', 'squeezenet', 
-                   'alexnet', 'convnext_tiny', 'swin_v2_t', 'vit', 'deepten', 
-                   'efficientnet', 'swint'], 
+                   'alexnet', 'convnext_tiny', 'vit', 'deepten', 
+                   'efficientnet', 'swint', 'deit', 'dino'], 
                   default_value=DEFAULT_EVAL_PARAMS['model_name'], key='eval_model_name', size=(27, 1))],
         
         [sg.Text('Number of Classes:', size=(20, 1)), 
@@ -197,10 +197,12 @@ def run_training_with_params(params, output_queue):
 
         main(cfg)
         output_queue.put("\n\n=== TRAINING COMPLETED SUCCESSFULLY ===\n")
+        output_queue.put(('done', None))
     
     except Exception as e:
         error_msg = f"\n\nERROR: {str(e)}\n\nTraceback:\n{traceback.format_exc()}\n"
         output_queue.put(error_msg)
+        output_queue.put(('done', None))
     
     finally:
         sys.stdout = old_stdout
@@ -238,10 +240,13 @@ def run_evaluation_with_params(params, output_queue):
         
         eval_main(cfg)
         output_queue.put("\n\n=== EVALUATION COMPLETED SUCCESSFULLY ===\n")
+        output_queue.put(('done', None))
     
     except Exception as e:
         error_msg = f"\n\nERROR: {str(e)}\n\nTraceback:\n{traceback.format_exc()}\n"
         output_queue.put(error_msg)
+        output_queue.put(('done', None))
+       
     
     finally:
         sys.stdout = old_stdout
@@ -261,8 +266,12 @@ def main_gui():
         try:
             while not output_queue.empty():
                 msg = output_queue.get_nowait()
-                window['output_log'].update(msg, append=True)
-                window.refresh()
+                if type(msg) == tuple:
+                    active_thread = None
+                else:
+                    window['output_log'].update(msg, append=True)
+                    window.refresh()
+
         except:
             pass
         

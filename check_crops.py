@@ -4,7 +4,7 @@ import torch
 from torchvision import transforms
 from torchvision.transforms import v2
 
-PATH = "F:/crops_active-test"
+PATH = "F:/paper+_crops_50_test"
 
 transform = v2.Compose([
             #v2.RandomHorizontalFlip(1),
@@ -26,9 +26,6 @@ for file in os.listdir(PATH):
             print(f"Loaded {file}: {tensor.shape}")
             img = transforms.ToPILImage()(tensor)
             img.save(os.path.join(PATH, file.replace(".pt", ".jpg")))
-            transformed_tensor = transform(tensor)
-            img2 = transforms.ToPILImage()(transformed_tensor)
-            img2.save(os.path.join(PATH, file.replace(".pt", "_transformed.jpg")))
         except Exception as e:
             print(f"Failed to load {file}: {e}")
             continue
