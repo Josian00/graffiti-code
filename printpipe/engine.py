@@ -54,12 +54,18 @@ class ExponentialMovingAverage:
                 shadow.copy_(live)
 
 
+LAYER_BANDS = 12  # depth bands for layer-wise decay, regardless of backbone
+
+
 def parameter_groups(model: MultiViewNet, cfg: TrainConfig) -> list[dict]:
     """Layer-wise learning-rate decay, with a faster head.
 
-    Parameters are ordered shallow-to-deep by the module tree, so their index
-    is a good proxy for depth. The head is freshly initialised and gets
-    `head_lr_multiplier` times the base rate.
+    Parameters come out of the module tree shallow-to-deep, so their position
+    is a good proxy for depth. They are binned into `LAYER_BANDS` bands and the
+    decay is applied per band, *not* per parameter: a backbone has a few hundred
+    parameters, and `0.75 ** 299` would freeze everything below the last block.
+    The head is freshly initialised and gets `head_lr_multiplier` times the
+    base rate.
     """
     head = {id(p) for p in model.head_parameters()}
     body = [p for p in model.parameters() if id(p) not in head and p.requires_grad]
@@ -69,10 +75,14 @@ def parameter_groups(model: MultiViewNet, cfg: TrainConfig) -> list[dict]:
         groups.append({"params": body, "lr": cfg.lr})
         return groups
 
-    depth = max(len(body), 1)
+    bands: list[list] = [[] for _ in range(LAYER_BANDS)]
     for index, parameter in enumerate(body):
-        scale = cfg.layer_decay ** (depth - 1 - index)
-        groups.append({"params": [parameter], "lr": cfg.lr * scale})
+        bands[index * LAYER_BANDS // len(body)].append(parameter)
+
+    for depth, parameters in enumerate(bands):
+        if parameters:
+            scale = cfg.layer_decay ** (LAYER_BANDS - 1 - depth)
+            groups.append({"params": parameters, "lr": cfg.lr * scale})
     return groups
 
 

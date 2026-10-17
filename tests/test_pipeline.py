@@ -19,7 +19,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from printpipe.augment import ScanAugment, apply_dihedral, rotate_bicubic
 from printpipe.config import DataConfig
+from printpipe.config import TrainConfig
 from printpipe.data import supervision_mask
+from printpipe.engine import LAYER_BANDS, cosine_with_warmup, parameter_groups
 from printpipe.labels import CLASSES, canonical, group_key
 from printpipe.losses import MaskedAsymmetricLoss, MaskedBCE, pos_weight
 from printpipe.metrics import f1_per_class, summarise, tune_thresholds
@@ -133,6 +135,36 @@ def test_asymmetric_loss_reduces_to_bce_without_focusing():
 def test_pos_weight_is_negatives_over_positives():
     weights = pos_weight(np.array([100.0, 50.0, 25.0]), total=500, clip=10.0)
     assert weights.tolist() == [4.0, 9.0, 10.0]  # last one clipped from 19
+
+
+# -------------------------------------------------------------------- engine
+
+
+def test_layer_decay_bands_every_parameter_once_and_stays_trainable():
+    """Decaying per parameter rather than per band gives 0.75**299, i.e. frozen."""
+    from printpipe.models import MultiViewNet
+
+    model = MultiViewNet("convnext_tiny", 4, num_views=2, share=True)
+    cfg = TrainConfig(lr=1e-4, layer_decay=0.75, head_lr_multiplier=10.0)
+    groups = parameter_groups(model, cfg)
+
+    covered = [id(p) for group in groups for p in group["params"]]
+    assert sorted(covered) == sorted(id(p) for p in model.parameters())
+    assert len(covered) == len(set(covered))  # no parameter in two groups
+
+    assert len(groups) <= LAYER_BANDS + 1
+    body = [g["lr"] for g in groups[1:]]
+    assert groups[0]["lr"] == cfg.lr * cfg.head_lr_multiplier
+    assert max(body) == cfg.lr
+    assert min(body) > cfg.lr * 1e-3  # shallow layers still learn
+
+
+def test_cosine_schedule_warms_up_then_decays_to_zero():
+    cfg = TrainConfig(max_steps=1000, warmup_steps=100)
+    assert cosine_with_warmup(0, cfg) < 0.02
+    assert cosine_with_warmup(99, cfg) == 1.0
+    assert cosine_with_warmup(550, cfg) < 1.0
+    assert cosine_with_warmup(1000, cfg) < 1e-6
 
 
 # ------------------------------------------------------------------ geometry
