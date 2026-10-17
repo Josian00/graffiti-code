@@ -1,0 +1,202 @@
+"""Invariants that guard the bugs this pipeline was built to fix.
+
+Pure unit tests -- none of them need the tile store, so they run anywhere:
+
+    python -m pytest tests/ -q      # or, with no pytest installed:
+    python tests/test_pipeline.py
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import numpy as np
+import torch
+from sklearn.metrics import f1_score
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from printpipe.augment import ScanAugment, apply_dihedral, rotate_bicubic
+from printpipe.config import DataConfig
+from printpipe.data import supervision_mask
+from printpipe.labels import CLASSES, canonical, group_key
+from printpipe.losses import MaskedAsymmetricLoss, MaskedBCE, pos_weight
+from printpipe.metrics import f1_per_class, summarise, tune_thresholds
+from printpipe.overprint import composite
+
+SEED = 0
+
+
+def _sample(n: int = 400, classes: int = 4):
+    rng = np.random.default_rng(SEED)
+    targets = (rng.random((n, classes)) > 0.6).astype(np.float32)
+    probabilities = np.clip(targets * 0.7 + rng.random((n, classes)) * 0.5, 0, 1)
+    return probabilities.astype(np.float32), targets
+
+
+# --------------------------------------------------------------------- labels
+
+
+def test_known_typos_map_onto_the_canonical_classes():
+    assert canonical("HighWet-Offset(Security)Sec") == "Wet-Offset(Security)"
+    assert canonical("InDrop-On-Demand-Inkjetkjet") == "Drop-On-Demand-Inkjet"
+    assert canonical("Dry-Toner-Xerograhy") == "Dry-Toner-Xerography"
+    assert all(canonical(name) == name for name in CLASSES)
+
+
+def test_group_key_strips_the_repeat_counter():
+    assert group_key("Offset-commercial_01") == group_key("Offset-commercial_17")
+    assert group_key("Elektrophoto(Indigo)-matt135g-1") == "Elektrophoto(Indigo)-matt135g"
+    # different substrates must not collapse into one group
+    assert group_key("Inkjet-monolimatte200g_01") != group_key("Inkjet-photopaper180g_01")
+
+
+# ---------------------------------------------------------------- supervision
+
+
+def test_overprinted_crops_supervise_only_their_negatives():
+    labels = np.array([1, 0, 1, 0], dtype=np.float32)
+    assert supervision_mask(labels, is_overprint=True).tolist() == [0, 1, 0, 1]
+    assert supervision_mask(labels, is_overprint=False).tolist() == [1, 1, 1, 1]
+
+
+# -------------------------------------------------------------------- metrics
+
+
+def test_f1_matches_sklearn():
+    probabilities, targets = _sample()
+    thresholds = np.full(targets.shape[1], 0.5)
+    expected = f1_score(targets > 0.5, probabilities >= 0.5, average=None, zero_division=0)
+    assert np.allclose(f1_per_class(probabilities, targets, thresholds), expected)
+
+    scores = summarise(probabilities, targets, thresholds)
+    for name, average in (("macro_f1", "macro"), ("weighted_f1", "weighted")):
+        assert np.isclose(
+            scores[name],
+            f1_score(targets > 0.5, probabilities >= 0.5, average=average, zero_division=0),
+        )
+
+
+def test_masked_entries_do_not_affect_the_score():
+    probabilities, targets = _sample()
+    rng = np.random.default_rng(SEED)
+    mask = (rng.random(targets.shape) > 0.3).astype(np.float32)
+    thresholds = np.full(targets.shape[1], 0.5)
+
+    corrupted = probabilities.copy()
+    corrupted[mask == 0] = 1 - corrupted[mask == 0]
+    assert np.allclose(
+        f1_per_class(probabilities, targets, thresholds, mask),
+        f1_per_class(corrupted, targets, thresholds, mask),
+    )
+
+
+def test_tuned_thresholds_never_lose_to_a_fixed_half():
+    probabilities, targets = _sample()
+    fixed = f1_per_class(probabilities, targets, np.full(targets.shape[1], 0.5))
+    tuned = f1_per_class(probabilities, targets, tune_thresholds(probabilities, targets))
+    assert (tuned + 1e-9 >= fixed).all()
+
+
+# --------------------------------------------------------------------- losses
+
+
+def test_masked_bce_reduces_to_bce_and_ignores_masked_entries():
+    torch.manual_seed(SEED)
+    logits, targets = torch.randn(400, 4), (torch.rand(400, 4) > 0.6).float()
+    weights = torch.ones(4)
+    loss_fn = MaskedBCE(weights)
+
+    reference = torch.nn.functional.binary_cross_entropy_with_logits(
+        logits, targets, pos_weight=weights
+    )
+    assert torch.allclose(loss_fn(logits, targets, torch.ones_like(targets)), reference, atol=1e-6)
+
+    mask = (torch.rand(400, 4) > 0.3).float()
+    perturbed = logits.clone()
+    perturbed[mask == 0] += 7.0
+    assert torch.allclose(loss_fn(logits, targets, mask), loss_fn(perturbed, targets, mask), atol=1e-6)
+
+
+def test_asymmetric_loss_reduces_to_bce_without_focusing():
+    torch.manual_seed(SEED)
+    logits, targets = torch.randn(400, 4), (torch.rand(400, 4) > 0.6).float()
+    plain = MaskedAsymmetricLoss(gamma_neg=0.0, gamma_pos=0.0, clip=0.0)
+    assert torch.allclose(
+        plain(logits, targets, torch.ones_like(targets)),
+        torch.nn.functional.binary_cross_entropy_with_logits(logits, targets),
+        atol=1e-5,
+    )
+
+
+def test_pos_weight_is_negatives_over_positives():
+    weights = pos_weight(np.array([100.0, 50.0, 25.0]), total=500, clip=10.0)
+    assert weights.tolist() == [4.0, 9.0, 10.0]  # last one clipped from 19
+
+
+# ------------------------------------------------------------------ geometry
+
+
+def test_rotation_never_introduces_padding():
+    """The old RandomRotation left ~11.7% of every crop as black fill."""
+    cfg = DataConfig(rotation="free")
+    augment = ScanAugment(cfg, train=True)
+    window = torch.randint(40, 215, (3, cfg.rotate_px, cfg.rotate_px), dtype=torch.uint8)
+
+    for angle in range(0, 360, 15):
+        params = augment.sample(np.random.default_rng(SEED))
+        params.angle, params.scale = float(angle), 1.1  # widest crop the jitter allows
+        view = augment.micro_view(window, params)
+        assert view.shape[-1] == cfg.out_px
+        assert (view.sum(0) == 0).float().mean().item() == 0.0
+
+
+def test_dihedral_transforms_are_lossless_and_cyclic():
+    image = torch.randint(0, 255, (3, 32, 32), dtype=torch.uint8)
+    assert torch.equal(apply_dihedral(image, 0), image)
+    for index in range(8):
+        rotated = apply_dihedral(image, index)
+        assert sorted(rotated.flatten().tolist()) == sorted(image.flatten().tolist())
+
+
+def test_bicubic_rotation_by_full_turn_is_near_identity():
+    image = torch.randint(40, 215, (3, 64, 64), dtype=torch.uint8)
+    assert torch.equal(rotate_bicubic(image, 0.0), image)
+    centre = slice(16, 48)
+    turned = rotate_bicubic(image, 360.0)[:, centre, centre].float()
+    assert (turned - image[:, centre, centre].float()).abs().max() <= 1.0
+
+
+# ----------------------------------------------------------------- overprint
+
+
+def test_overprint_only_darkens_and_leaves_paper_alone():
+    base = torch.full((3, 32, 32), 200, dtype=torch.uint8)
+    donor = torch.full((3, 32, 32), 200, dtype=torch.uint8)  # all paper, no ink
+    assert torch.equal(composite(base, donor), base)
+
+    donor[:, :16, :] = 40  # ink on the top half
+    blended = composite(base, donor)
+    assert (blended <= base).all()  # subtractive: never lighter
+    assert torch.equal(blended[:, 16:, :], base[:, 16:, :])  # paper half untouched
+    assert (blended[:, :16, :] < base[:, :16, :]).all()
+
+
+if __name__ == "__main__":  # pytest is optional; this file runs on its own
+
+    import traceback
+
+    failures = 0
+    for name, case in sorted(globals().items()):
+        if not name.startswith("test_") or not callable(case):
+            continue
+        try:
+            case()
+            print(f"  ok    {name}")
+        except Exception:
+            failures += 1
+            print(f"  FAIL  {name}")
+            traceback.print_exc()
+    print(f"\n{'FAILED' if failures else 'all tests passed'} ({failures} failure(s))")
+    sys.exit(1 if failures else 0)
