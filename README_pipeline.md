@@ -13,6 +13,10 @@ python -m tools.evaluate --checkpoint runs/convnext/best.pt --split test
 Every setting is a field of a dataclass in [`printpipe/config.py`](printpipe/config.py)
 and a `--flag` on all three tools (nested ones are `--data.rotation`).
 
+```bash
+python tests/test_pipeline.py        # or: python -m pytest tests/ -q
+```
+
 ---
 
 ## The scale that drives the design
@@ -47,6 +51,7 @@ than by zooming out the first.
 | [`losses.py`](printpipe/losses.py) | masked BCE and masked asymmetric loss |
 | [`metrics.py`](printpipe/metrics.py) | multilabel F1, thresholds, TTA, document pooling |
 | [`engine.py`](printpipe/engine.py) | the training loop |
+| [`tests/test_pipeline.py`](tests/test_pipeline.py) | the invariants behind each fix below |
 
 ---
 
