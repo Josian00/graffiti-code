@@ -138,14 +138,14 @@ Validating also turned up a fourth defect: the CSV names
 ### 5. Tiles instead of frozen crops
 
 The paper estimates 2,040,000 usable crops; 40,800 were used — **2%**, covering
-1.15% of each sheet. Raising the crop count alone would not have helped much,
+1.0% of each sheet. Raising the crop count alone would not have helped much,
 because the storage model was the bottleneck.
 
 * **Store large tiles, cut crops on the fly.** Each sheet contributes
   `tiles_per_doc` tiles of 1024 px; training cuts a fresh 384 px window from a
   random position on every draw. One tile holds ~410k distinct positions, so a
-  crop is essentially never repeated. Default 40 tiles/sheet covers **9.6%** of
-  each sheet (8× the old coverage) in ~32 GB.
+  crop is essentially never repeated. Default 40 tiles/sheet covers **8.4%** of
+  each sheet (8× the old 1.0%) in ~32 GB.
 * **One memory-mapped `uint8` array, not per-crop files.** Crops were stored as
   float32 (603 KB each, 18.5 GB) and then round-tripped through `ToPILImage()`
   back to uint8 on load, discarding the precision anyway. Measured on this

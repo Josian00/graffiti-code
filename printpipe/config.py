@@ -21,7 +21,7 @@ class PrepareConfig:
     out_dir: str = "F:/pp_tiles"
 
     tile_px: int = 1024  # native-resolution tile; serves both views
-    tiles_per_doc: int = 40  # 40 x 1024^2 covers ~9.6% of a sheet (was 1.15%)
+    tiles_per_doc: int = 40  # 40 x 1024^2 covers ~8.4% of a sheet (100 crops covered 1.0%)
 
     # A tile is kept only if it passes BOTH tests. Entropy alone is a histogram
     # statistic: it cannot tell sharp halftone from blurred mush, and it scores

@@ -130,7 +130,9 @@ class TileCrops(Dataset):
         return overprint(tile, donor_tile, rng), combined
 
     def __getitem__(self, index: int):
-        position, _ = divmod(index, self.crops_per_tile)
+        # Several consecutive indices map to one tile; they differ only in the
+        # generator they are given, and so in where inside it they land.
+        position = index // self.crops_per_tile
         rng = self._generator(index)
 
         tile = self._tile(position)
@@ -141,10 +143,13 @@ class TileCrops(Dataset):
             tile, labels = self._maybe_overprint(tile, labels, rng)
             mask = np.ones(NUM_CLASSES, dtype=np.float32)  # synthetic labels are exact
 
+        # One parameter set for both views: they are one sheet through one
+        # scanner, so they must agree on white balance, focus and noise.
         params = self.augment.sample(rng)
-        views = [self.augment.appearance(self.augment.micro_view(self._window(tile, rng), params), params)]
+        views = [self.augment.micro_view(self._window(tile, rng), params)]
         if self.cfg.dual_view:
-            views.append(self.augment.appearance(self.augment.macro_view(tile, params), params))
+            views.append(self.augment.macro_view(tile, params))
+        views = [self.augment.appearance(view, params) for view in views]
 
         # Copied, so the returned tensors never alias the shared label arrays.
         return torch.stack(views), torch.from_numpy(labels.copy()), torch.from_numpy(mask.copy()), position
