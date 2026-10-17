@@ -86,6 +86,27 @@ class ScanParams:
     noise_sigma: float
     chroma_shift: tuple[int, int]
 
+    @classmethod
+    def identity(cls) -> "ScanParams":
+        """Parameters that change nothing -- what evaluation uses."""
+        return cls(
+            dihedral=0,
+            angle=0.0,
+            scale=1.0,
+            permutation=None,
+            hue_rotation=None,
+            grayscale=False,
+            brightness=1.0,
+            contrast=1.0,
+            saturation=1.0,
+            hue=0.0,
+            gains=(1.0, 1.0, 1.0),
+            blur_sigma=None,
+            jpeg_quality=None,
+            noise_sigma=0.0,
+            chroma_shift=(0, 0),
+        )
+
 
 class ScanAugment:
     """Samples and applies augmentation. `train=False` yields a clean pipeline."""
@@ -101,41 +122,54 @@ class ScanAugment:
     def sample(self, rng: np.random.Generator) -> ScanParams:
         cfg = self.cfg
         if not self.train:
-            return ScanParams(0, 0.0, 1.0, None, None, False, 1, 1, 1, 0, (1, 1, 1), None, None, 0, (0, 0))
+            quiet = ScanParams.identity()
+            quiet.grayscale = cfg.color_policy == "gray"  # a gray model must be scored on gray
+            return quiet
 
         uniform = rng.uniform
-        decorrelate = cfg.color_policy == "decorrelate"
-        permutation = None
-        if decorrelate and uniform() < cfg.channel_permute_p:
-            permutation = tuple(rng.permutation(3).tolist())
+
+        def sometimes(probability: float, draw, otherwise=None):
+            """`draw()` with this probability, `otherwise` the rest of the time."""
+            return draw() if uniform() < probability else otherwise
+
+        def spread(amount: float) -> float:
+            """A multiplicative factor within +/- `amount` of 1."""
+            return float(uniform(1 - amount, 1 + amount))
+
+        # Channel permutation and a full-range hue rotation leave every edge,
+        # dot and halftone cell exactly where it was, while making absolute
+        # colour uninformative. That is the point: artwork and process are
+        # confounded here, so colour is a shortcut that will not transfer.
+        decorrelating = cfg.color_policy == "decorrelate"
 
         return ScanParams(
             dihedral=int(rng.integers(8)),
             angle=float(uniform(0, 360)) if cfg.rotation == "free" else 0.0,
-            scale=float(uniform(1 - cfg.scale_jitter, 1 + cfg.scale_jitter))
-            if uniform() < cfg.scale_jitter_p
-            else 1.0,
-            permutation=permutation,
-            # A global hue rotation leaves every edge, dot and halftone cell
-            # exactly where it was while making absolute colour uninformative.
-            hue_rotation=float(uniform(-0.5, 0.5))
-            if decorrelate and uniform() < cfg.hue_rotate_p
-            else None,
+            scale=sometimes(cfg.scale_jitter_p, lambda: spread(cfg.scale_jitter), 1.0),
+            permutation=sometimes(
+                cfg.channel_permute_p * decorrelating,
+                lambda: tuple(rng.permutation(3).tolist()),
+            ),
+            hue_rotation=sometimes(
+                cfg.hue_rotate_p * decorrelating, lambda: float(uniform(-0.5, 0.5))
+            ),
             grayscale=cfg.color_policy == "gray"
-            or (decorrelate and uniform() < cfg.grayscale_p),
-            brightness=float(uniform(1 - cfg.brightness, 1 + cfg.brightness)),
-            contrast=float(uniform(1 - cfg.contrast, 1 + cfg.contrast)),
-            saturation=float(uniform(1 - cfg.saturation, 1 + cfg.saturation)),
+            or bool(sometimes(cfg.grayscale_p * decorrelating, lambda: True, False)),
+            brightness=spread(cfg.brightness),
+            contrast=spread(cfg.contrast),
+            saturation=spread(cfg.saturation),
             hue=float(uniform(-cfg.hue, cfg.hue)),
             gains=tuple(uniform(1 - cfg.channel_gain, 1 + cfg.channel_gain, 3).tolist()),
-            blur_sigma=float(uniform(*cfg.blur_sigma)) if uniform() < cfg.blur_p else None,
-            jpeg_quality=int(rng.integers(cfg.jpeg_quality[0], cfg.jpeg_quality[1] + 1))
-            if uniform() < cfg.jpeg_p
-            else None,
+            blur_sigma=sometimes(cfg.blur_p, lambda: float(uniform(*cfg.blur_sigma))),
+            jpeg_quality=sometimes(
+                cfg.jpeg_p, lambda: int(rng.integers(cfg.jpeg_quality[0], cfg.jpeg_quality[1] + 1))
+            ),
             noise_sigma=float(uniform(*cfg.noise_sigma)),
-            chroma_shift=(int(rng.integers(-1, 2)), int(rng.integers(-1, 2)))
-            if uniform() < cfg.chroma_shift_p
-            else (0, 0),
+            chroma_shift=sometimes(
+                cfg.chroma_shift_p,
+                lambda: (int(rng.integers(-1, 2)), int(rng.integers(-1, 2))),
+                (0, 0),
+            ),
         )
 
     # ---------------------------------------------------------------- geometry
