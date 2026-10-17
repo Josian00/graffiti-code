@@ -94,9 +94,10 @@ batch size 16 in code against 8 in the paper.
 
 ### 3. Crop labels are no longer asserted when they cannot be verified
 
-Labels were per-document but inherited by every crop. 13,900 of 25,400 training
-crops (**54.7%**) came from two-process sheets, and a 2.37 mm crop from such a
-sheet usually contains only one process — measurably at least ~22% contain no
+Labels were per-document but inherited by every crop. 12,900 of 25,400 training
+crops (50.8%) came from sheets run through a press twice, and **11,200 (44.1%)**
+carried two *distinct* labels — yet a 2.37 mm crop from such a sheet usually
+contains only one process — measurably at least ~22% contain no
 trace of the second, and by eye closer to half. The model was being trained to
 predict "dry toner" from pure offset crops.
 
@@ -147,7 +148,7 @@ because the storage model was the bottleneck.
   crop is essentially never repeated. Default 40 tiles/sheet covers **8.4%** of
   each sheet (8× the old 1.0%) in ~32 GB.
 * **One memory-mapped `uint8` array, not per-crop files.** Crops were stored as
-  float32 (603 KB each, 18.5 GB) and then round-tripped through `ToPILImage()`
+  float32 (603 KB each, 15 GB for the training split) and then round-tripped through `ToPILImage()`
   back to uint8 on load, discarding the precision anyway. Measured on this
   machine: PNG tiles decode at ~30 ms, capping a worker at ~34 crops/s; a
   memory-mapped window read is microseconds.

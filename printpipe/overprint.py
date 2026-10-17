@@ -1,10 +1,10 @@
 """Synthetic overprints with exact labels.
 
-Half the real training crops used to come from sheets printed by two processes
-and carried both labels, even though a 2.37 mm crop from such a sheet usually
-contains only one of them -- measurably at least ~22% of them contain no trace
-of the second process at all, and by eye closer to half. Training on that
-teaches the model to predict "dry toner" from a pure offset crop.
+44% of the real training crops used to carry two distinct labels, even though a
+2.37 mm crop from a two-process sheet usually shows only one of them: at least
+~22% contain no trace of the second process, and by eye closer to half.
+Training on that teaches the model to predict "dry toner" from a pure offset
+crop.
 
 Instead: real overprinted sheets are held out for validation and test (see
 `labels.assign_splits`), and training composites its own from single-process

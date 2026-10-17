@@ -1,8 +1,9 @@
 """Stage 1: turn scans into a memory-mapped tile store.
 
 Why tiles and not crops: the old pipeline froze 100 fixed 224 px crops per
-sheet -- 1.15% of the printed area -- into 603 KB float32 files (18.5 GB for
-the training set) whose float precision was discarded on load anyway. Here each
+sheet -- 1.0% of the printed area -- into 603 KB float32 files (15 GB for
+the training split) whose float precision was discarded on load anyway. Here
+each
 sheet contributes `tiles_per_doc` tiles of 1024 px, and training cuts a fresh
 224 px view from a random position inside a tile on every single draw. One tile
 holds ~410k distinct micro positions, so no crop is ever seen twice.
