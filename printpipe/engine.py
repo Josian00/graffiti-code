@@ -1,0 +1,237 @@
+"""The training loop.
+
+Resource notes, because the old loop left most of the GPU idle:
+
+* `num_workers=1` on a 12-thread machine capped the pipeline at ~130 crops/s
+  while one thread alone can produce ~190. The GPU was waiting on the loader.
+* No mixed precision, although this card supports bfloat16.
+* `ReduceLROnPlateau` was stepped on the *training* F1 from inside the training
+  loop. Training F1 rises monotonically, so the learning rate never moved.
+* Early stopping and checkpointing ran on the test set.
+
+Training here is step-based: once crops are cut on the fly, an "epoch" is an
+arbitrary number of draws, so the budget is `max_steps` with early stopping on
+validation macro-F1 and a wall-clock cap.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import math
+import time
+from pathlib import Path
+
+import torch
+from torch import nn
+from torch.utils.data import DataLoader
+from torch.utils.tensorboard import SummaryWriter
+from tqdm import tqdm
+
+from .config import TrainConfig
+from .data import TileCrops, class_counts, worker_init
+from .losses import build_loss, pos_weight
+from .metrics import format_report, predict, summarise, tune_thresholds
+from .models import CONVOLUTIONAL, MultiViewNet
+from .labels import NUM_CLASSES
+
+
+class ExponentialMovingAverage:
+    """Shadow weights that track the model. Cheap, and it steadies early stopping."""
+
+    def __init__(self, model: nn.Module, decay: float):
+        self.decay = decay
+        self.shadow = copy.deepcopy(model).eval()
+        for parameter in self.shadow.parameters():
+            parameter.requires_grad_(False)
+
+    @torch.no_grad()
+    def update(self, model: nn.Module) -> None:
+        for shadow, live in zip(self.shadow.state_dict().values(), model.state_dict().values()):
+            if shadow.dtype.is_floating_point:
+                shadow.mul_(self.decay).add_(live.detach(), alpha=1.0 - self.decay)
+            else:
+                shadow.copy_(live)
+
+
+def parameter_groups(model: MultiViewNet, cfg: TrainConfig) -> list[dict]:
+    """Layer-wise learning-rate decay, with a faster head.
+
+    Parameters are ordered shallow-to-deep by the module tree, so their index
+    is a good proxy for depth. The head is freshly initialised and gets
+    `head_lr_multiplier` times the base rate.
+    """
+    head = {id(p) for p in model.head_parameters()}
+    body = [p for p in model.parameters() if id(p) not in head and p.requires_grad]
+
+    groups = [{"params": model.head_parameters(), "lr": cfg.lr * cfg.head_lr_multiplier}]
+    if cfg.layer_decay <= 0 or not body:
+        groups.append({"params": body, "lr": cfg.lr})
+        return groups
+
+    depth = max(len(body), 1)
+    for index, parameter in enumerate(body):
+        scale = cfg.layer_decay ** (depth - 1 - index)
+        groups.append({"params": [parameter], "lr": cfg.lr * scale})
+    return groups
+
+
+def cosine_with_warmup(step: int, cfg: TrainConfig) -> float:
+    if step < cfg.warmup_steps:
+        return (step + 1) / max(cfg.warmup_steps, 1)
+    progress = (step - cfg.warmup_steps) / max(cfg.max_steps - cfg.warmup_steps, 1)
+    return 0.5 * (1.0 + math.cos(math.pi * min(progress, 1.0)))
+
+
+def build_loaders(cfg: TrainConfig) -> tuple[DataLoader, DataLoader]:
+    shared = dict(
+        num_workers=cfg.num_workers,
+        pin_memory=True,
+        worker_init_fn=worker_init,
+        persistent_workers=cfg.num_workers > 0,
+        prefetch_factor=cfg.prefetch_factor if cfg.num_workers > 0 else None,
+    )
+    train = DataLoader(
+        TileCrops(cfg.data, "train", train=True),
+        batch_size=cfg.batch_size,
+        shuffle=True,
+        drop_last=True,
+        **shared,
+    )
+    validation = DataLoader(
+        TileCrops(cfg.data, "val", train=False, crops_per_tile=2, seed=cfg.seed),
+        batch_size=cfg.batch_size * 2,
+        shuffle=False,
+        **shared,
+    )
+    return train, validation
+
+
+def train(cfg: TrainConfig) -> Path:
+    torch.manual_seed(cfg.seed)
+    torch.backends.cudnn.benchmark = True
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    out_dir = Path(cfg.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    train_loader, validation_loader = build_loaders(cfg)
+    num_views = 2 if cfg.data.dual_view else 1
+    model = MultiViewNet(
+        cfg.model,
+        NUM_CLASSES,
+        num_views,
+        cfg.share_backbone,
+        channels_last=cfg.channels_last and cfg.model in CONVOLUTIONAL,
+    ).to(device)
+
+    counts = class_counts(cfg.data, "train")
+    weights = pos_weight(counts, int(len(train_loader.dataset)), cfg.pos_weight_clip).to(device)
+    loss_fn = build_loss(cfg.loss, weights, cfg).to(device)
+    print(f"class positives {counts.tolist()}  pos_weight {weights.tolist()}", flush=True)
+
+    optimizer = torch.optim.AdamW(parameter_groups(model, cfg), weight_decay=cfg.weight_decay)
+    base_rates = [group["lr"] for group in optimizer.param_groups]
+    # Built before compiling: the shadow copy stays a plain module, so it can be
+    # evaluated and saved without the compile wrapper's key prefixes.
+    ema = ExponentialMovingAverage(model, cfg.ema_decay) if cfg.ema_decay > 0 else None
+    if cfg.compile_model:
+        model = torch.compile(model)
+    writer = SummaryWriter(log_dir=str(out_dir / "tb"))
+    autocast = torch.autocast("cuda", dtype=torch.bfloat16, enabled=cfg.amp and device.type == "cuda")
+
+    best, best_step, stale, step = -1.0, 0, 0, 0
+    started = time.time()
+    progress = tqdm(total=cfg.max_steps, desc="training", unit="step")
+    stop = False
+    model.train()
+
+    while not stop:
+        for views, labels, mask, _ in train_loader:
+            scale = cosine_with_warmup(step, cfg)
+            for group, base in zip(optimizer.param_groups, base_rates):
+                group["lr"] = base * scale
+
+            views = views.to(device, non_blocking=True)
+            labels = labels.to(device, non_blocking=True)
+            mask = mask.to(device, non_blocking=True)
+
+            with autocast:
+                loss = loss_fn(model(views), labels, mask)
+            loss.backward()
+            optimizer.step()
+            optimizer.zero_grad(set_to_none=True)
+            if ema is not None:
+                ema.update(model)
+
+            step += 1
+            progress.update(1)
+            if step % 50 == 0:
+                writer.add_scalar("loss/train", loss.item(), step)
+                writer.add_scalar("lr", optimizer.param_groups[0]["lr"], step)
+
+            if step % cfg.eval_every == 0 or step >= cfg.max_steps:
+                scored = ema.shadow if ema is not None else model
+                metrics = evaluate(scored, validation_loader, device, cfg)
+                model.train()  # `evaluate` leaves whatever it scored in eval mode
+                for key, value in metrics.items():
+                    writer.add_scalar(f"val/{key}", value, step)
+                progress.write(format_report(f"step {step}", metrics))
+
+                if metrics["macro_f1"] > best + cfg.min_delta:
+                    best, best_step, stale = metrics["macro_f1"], step, 0
+                    save(out_dir / "best.pt", scored, cfg, metrics, step)
+                else:
+                    stale += 1
+
+                elapsed = (time.time() - started) / 3600
+                if stale >= cfg.patience_evals:
+                    progress.write(f"stopping: no gain for {stale} evaluations")
+                    stop = True
+                elif elapsed >= cfg.max_hours:
+                    progress.write(f"stopping: wall-clock limit ({elapsed:.1f} h)")
+                    stop = True
+                elif step >= cfg.max_steps:
+                    stop = True
+                if stop:
+                    break
+
+    progress.close()
+    writer.close()
+    print(f"best val macro-F1 {best:.4f} at step {best_step}", flush=True)
+    return out_dir / "best.pt"
+
+
+@torch.no_grad()
+def evaluate(model, loader, device, cfg: TrainConfig) -> dict[str, float]:
+    """Validation macro-F1 with per-class thresholds tuned on the same split.
+
+    Thresholds are tuned here rather than left at 0.5 so that model selection
+    is not penalised by miscalibration it would never ship with.
+    """
+    predictions = predict(model, loader, device, use_tta=False, amp=cfg.amp)
+    thresholds = tune_thresholds(
+        predictions["probabilities"], predictions["targets"], predictions["masks"]
+    )
+    return summarise(
+        predictions["probabilities"],
+        predictions["targets"],
+        thresholds,
+        predictions["masks"],
+    )
+
+
+def save(path: Path, model, cfg: TrainConfig, metrics: dict, step: int) -> None:
+    """State dict only -- the old loop also pickled the whole model object."""
+    state = getattr(model, "_orig_mod", model).state_dict()
+    torch.save(
+        {
+            "state_dict": state,
+            "model": cfg.model,
+            "dual_view": cfg.data.dual_view,
+            "share_backbone": cfg.share_backbone,
+            "step": step,
+            "val_metrics": metrics,
+        },
+        path,
+    )
+    path.with_suffix(".json").write_text(json.dumps({"step": step, **metrics}, indent=2))

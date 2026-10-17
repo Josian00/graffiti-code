@@ -42,6 +42,8 @@ DEFAULT_TRAINING_PARAMS = {
     'model_save_path': 'models_paper/efficientnet_paper+_100-30-30_final.pth',
     'model_state_dict_save_path': 'models_paper/efficientnet_best_paper+_100-30-30_final.pth',
     'dataset_csv_path': 'F:/paper+_crops_100_final/labels.csv',
+    # Early stopping selects on validation; test stays untouched until evaluation.
+    'val_dataset_csv_path': 'F:/paper+_crops_50_validation_final/labels.csv',
     'test_dataset_csv_path': 'F:/paper+_crops_30-test_final/labels.csv',
 }
 
@@ -91,8 +93,8 @@ def create_training_tab():
          sg.InputText(DEFAULT_TRAINING_PARAMS['dataset_csv_path'], key='dataset_csv_path', size=(30, 1)),
          sg.FileBrowse()],
         
-        [sg.Text('Test Dataset CSV Path:', size=(20, 1)), 
-         sg.InputText(DEFAULT_TRAINING_PARAMS['test_dataset_csv_path'], key='test_dataset_csv_path', size=(30, 1)),
+        [sg.Text('Validation Dataset CSV:', size=(20, 1)), 
+         sg.InputText(DEFAULT_TRAINING_PARAMS['val_dataset_csv_path'], key='val_dataset_csv_path', size=(30, 1)),
          sg.FileBrowse()],
         
         [sg.Text('Model Save Path:', size=(20, 1)), 
@@ -192,7 +194,7 @@ def run_training_with_params(params, output_queue):
             model_save_path=params['model_save_path'],
             model_state_dict_save_path=params['model_state_dict_save_path'],
             dataset_csv_path=params['dataset_csv_path'],
-            test_dataset_csv_path=params['test_dataset_csv_path'],
+            val_dataset_csv_path=params['val_dataset_csv_path'],
         )
 
         main(cfg)
@@ -301,7 +303,7 @@ def main_gui():
                             'model_save_path': values['model_save_path'],
                             'model_state_dict_save_path': values['model_state_dict_save_path'],
                             'dataset_csv_path': values['dataset_csv_path'],
-                            'test_dataset_csv_path': values['test_dataset_csv_path'],
+                            'val_dataset_csv_path': values['val_dataset_csv_path'],
                             'weights': values['weights'],
                             'multilabel': values['multilabel'],
                         }
