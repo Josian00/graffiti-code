@@ -10,6 +10,14 @@ python -m tools.train --model convnext_tiny --out_dir runs/convnext
 python -m tools.evaluate --checkpoint runs/convnext/best.pt --split test
 ```
 
+Each tool also runs by file path (`python tools/train.py`), from any working
+directory. If `conda activate` is unavailable in your shell, call the
+interpreter directly:
+
+```bash
+C:\Users\josia\anaconda3\envs\bachelorarbeit\python.exe -m tools.train
+```
+
 Every setting is a field of a dataclass in [`printpipe/config.py`](printpipe/config.py)
 and a `--flag` on all three tools (nested ones are `--data.rotation`).
 
