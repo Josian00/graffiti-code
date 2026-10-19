@@ -276,6 +276,24 @@ transform alone, so the context stream never resamples twice.
 The old loop achieved ~130 crops/s on a pipeline where a *single* thread can
 produce ~190 — the GPU was waiting on the loader.
 
+Measured on this machine (ConvNeXt-tiny, batch 32, 100 steps after warm-up):
+
+| configuration | samples/s | images/s | ms/step |
+|---|---|---|---|
+| **defaults** (8 workers, bf16, dual view) | **182.3** | 364.6 | 176 |
+| 1 worker *(the old setting)* | 38.9 | 77.9 | 822 |
+| 8 workers, AMP off | 8.7 | 17.5 | 3665 |
+| single view (`--data.dual_view false`) | 318.5 | 318.5 | 100 |
+
+A synthetic GPU-only step (no loader at all) takes 172 ms against the 176 ms
+the full pipeline achieves, so the loader now keeps the GPU fed and further
+augmentation work would buy nothing. The default 40,000-step budget is ~2 h.
+
+**Do not turn AMP off on this card.** The 21x gap is not compute: peak
+allocation is 4.11 GB with bfloat16 against 6.97 GB without, i.e. 87% of the
+8 GB card, and the allocator thrashes. AMP is what makes this batch size
+viable, not a 2x optimisation on top of it.
+
 * `num_workers=8` (12 threads available), `persistent_workers`,
   `prefetch_factor=4`, and `torch.set_num_threads(1)` inside workers so they do
   not oversubscribe each other.

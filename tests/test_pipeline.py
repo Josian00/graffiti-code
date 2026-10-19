@@ -17,7 +17,7 @@ from sklearn.metrics import f1_score
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from printpipe.augment import ScanAugment, apply_dihedral, rotate_bicubic
+from printpipe.augment import ScanAugment, apply_dihedral, rotate_crop
 from printpipe.config import DataConfig
 from printpipe.config import TrainConfig
 from printpipe.data import supervision_mask
@@ -192,12 +192,23 @@ def test_dihedral_transforms_are_lossless_and_cyclic():
         assert sorted(rotated.flatten().tolist()) == sorted(image.flatten().tolist())
 
 
-def test_bicubic_rotation_by_full_turn_is_near_identity():
+def test_rotate_crop_by_full_turn_recovers_the_centre():
     image = torch.randint(40, 215, (3, 64, 64), dtype=torch.uint8)
-    assert torch.equal(rotate_bicubic(image, 0.0), image)
-    centre = slice(16, 48)
-    turned = rotate_bicubic(image, 360.0)[:, centre, centre].float()
-    assert (turned - image[:, centre, centre].float()).abs().max() <= 1.0
+    for degrees in (0.0, 360.0):
+        turned = rotate_crop(image, degrees, keep=32, out=32).float()
+        assert (turned - image[:, 16:48, 16:48].float()).abs().max() <= 1.0
+
+
+def test_unrotated_unscaled_micro_view_resamples_nothing():
+    """`rotation="dihedral"` is only lossless if this stays a plain crop."""
+    cfg = DataConfig(rotation="dihedral")
+    augment = ScanAugment(cfg, train=True)
+    window = torch.randint(0, 255, (3, cfg.rotate_px, cfg.rotate_px), dtype=torch.uint8)
+    params = augment.sample(np.random.default_rng(SEED))
+    params.angle, params.scale, params.dihedral = 0.0, 1.0, 0
+    edge = (cfg.rotate_px - cfg.out_px) // 2
+    expected = window[:, edge : edge + cfg.out_px, edge : edge + cfg.out_px]
+    assert torch.equal(augment.micro_view(window, params), expected)
 
 
 # ----------------------------------------------------------------- overprint

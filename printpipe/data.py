@@ -99,35 +99,35 @@ class TileCrops(Dataset):
         tile = np.array(self._opened()[self.rows[position]])
         return torch.from_numpy(tile).permute(2, 0, 1)
 
-    def _window(self, tile: torch.Tensor, rng: np.random.Generator) -> torch.Tensor:
-        """An oversized micro window, positioned randomly inside the tile.
+    def _window_origin(self, tile: torch.Tensor, rng: np.random.Generator) -> tuple[int, int]:
+        """Where the oversized micro window starts inside the tile.
 
-        Evaluation also draws a position, but from an index-seeded generator,
-        so the `crops_per_tile` crops of one tile differ from each other while
+        Evaluation draws a position too, but from an index-seeded generator, so
+        the `crops_per_tile` crops of one tile differ from each other while
         staying identical between runs.
         """
+        span = tile.shape[-1] - self.cfg.rotate_px
+        return tuple(int(v) for v in rng.integers(0, span + 1, 2))
+
+    def _window(self, tile: torch.Tensor, origin: tuple[int, int]) -> torch.Tensor:
         size = self.cfg.rotate_px
-        span = tile.shape[-1] - size
-        y, x = (int(v) for v in rng.integers(0, span + 1, 2))
+        y, x = origin
         return tile[:, y : y + size, x : x + size]
 
-    def _maybe_overprint(
-        self, tile: torch.Tensor, labels: np.ndarray, rng: np.random.Generator
-    ) -> tuple[torch.Tensor, np.ndarray]:
-        """Composite a second process onto the whole tile, so both views agree."""
+    def _pick_donor(
+        self, labels: np.ndarray, rng: np.random.Generator
+    ) -> tuple[torch.Tensor, int] | None:
+        """A tile of a different process to overprint with, if one has ink."""
         present = int(np.argmax(labels))
         candidates = [c for c in range(NUM_CLASSES) if c != present and len(self.donors[c])]
         if not candidates:
-            return tile, labels
+            return None
 
         donor_class = int(rng.choice(candidates))
-        donor_tile = self._tile(int(rng.choice(self.donors[donor_class])))
-        if ink_fraction(donor_tile[:, ::8, ::8]) < 0.02:
-            return tile, labels  # nothing to transfer
-
-        combined = labels.copy()
-        combined[donor_class] = 1.0
-        return overprint(tile, donor_tile, rng), combined
+        donor = self._tile(int(rng.choice(self.donors[donor_class])))
+        if ink_fraction(donor[:, ::8, ::8]) < 0.02:
+            return None  # nothing to transfer
+        return donor, donor_class
 
     def __getitem__(self, index: int):
         # Several consecutive indices map to one tile; they differ only in the
@@ -139,16 +139,32 @@ class TileCrops(Dataset):
         labels = self.labels[position]
         mask = self.masks[position]
 
+        donor = None
         if self.train and not self.is_overprint[position] and rng.uniform() < self.cfg.overprint_p:
-            tile, labels = self._maybe_overprint(tile, labels, rng)
+            donor = self._pick_donor(labels, rng)
+        if donor is not None:
+            donor_tile, donor_class = donor
+            labels = labels.copy()
+            labels[donor_class] = 1.0
             mask = np.ones(NUM_CLASSES, dtype=np.float32)  # synthetic labels are exact
+
+        # Both views take the donor from the same place they take the base, so
+        # the overprint the micro view sees is the detail of the one the macro
+        # view shows, not an unrelated second composite.
+        origin = self._window_origin(tile, rng)
+        micro = self._window(tile, origin)
+        macro = self.augment.macro_source(tile) if self.cfg.dual_view else None
+        if donor is not None:
+            micro = overprint(micro, self._window(donor_tile, origin), rng)
+            if macro is not None:
+                macro = overprint(macro, self.augment.macro_source(donor_tile), rng)
 
         # One parameter set for both views: they are one sheet through one
         # scanner, so they must agree on white balance, focus and noise.
         params = self.augment.sample(rng)
-        views = [self.augment.micro_view(self._window(tile, rng), params)]
-        if self.cfg.dual_view:
-            views.append(self.augment.macro_view(tile, params))
+        views = [self.augment.micro_view(micro, params)]
+        if macro is not None:
+            views.append(self.augment.macro_view(macro, params))
         views = [self.augment.appearance(view, params) for view in views]
 
         # Copied, so the returned tensors never alias the shared label arrays.

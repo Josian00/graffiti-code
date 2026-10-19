@@ -43,27 +43,36 @@ def apply_dihedral(image: torch.Tensor, index: int) -> torch.Tensor:
     return torch.rot90(image, index % 4, dims=(-2, -1))
 
 
-def rotate_bicubic(image: torch.Tensor, degrees: float) -> torch.Tensor:
-    """Rotate a uint8 CHW image bicubically.
+def rotate_crop(image: torch.Tensor, degrees: float, keep: float, out: int) -> torch.Tensor:
+    """Rotate a uint8 CHW image and take `keep` px of its centre, as `out` px.
 
-    `torchvision.rotate` only offers bicubic for PIL inputs -- on tensors it
-    falls back to nearest or bilinear -- so this goes through `grid_sample`,
-    which supports bicubic directly and avoids a PIL round trip per crop.
+    Rotation, centre crop and scale jitter are one `grid_sample`: sampling an
+    `out`-sized grid whose coordinates are scaled by `keep / source` reads only
+    the part that survives, instead of resampling the whole window and throwing
+    most of it away.
 
-    Nothing outside the source ever reaches the result: the caller rotates a
-    384 px window and keeps at most 246 px of the centre, well inside the
-    384/sqrt(2) = 271 px square that stays covered at every angle.
+    `grid_sample` is used rather than `torchvision.rotate` because the latter
+    offers bicubic only for PIL inputs -- on tensors it silently falls back to
+    bilinear.
+
+    Nothing outside the source reaches the result: the caller passes a 384 px
+    window and keeps at most 246 px, well inside the 384/sqrt(2) = 271 px
+    square that stays covered at every angle.
     """
     radians = math.radians(degrees)
     cos, sin = math.cos(radians), math.sin(radians)
-    matrix = torch.tensor([[[cos, -sin, 0.0], [sin, cos, 0.0]]], dtype=torch.float32)
+    extent = keep / image.shape[-1]
+    matrix = torch.tensor(
+        [[[cos * extent, -sin * extent, 0.0], [sin * extent, cos * extent, 0.0]]],
+        dtype=torch.float32,
+    )
 
     batch = image.unsqueeze(0).to(torch.float32)
-    grid = F.affine_grid(matrix, list(batch.shape), align_corners=False)
-    rotated = F.grid_sample(
+    grid = F.affine_grid(matrix, [1, batch.shape[1], out, out], align_corners=False)
+    sampled = F.grid_sample(
         batch, grid, mode="bicubic", padding_mode="reflection", align_corners=False
     )
-    return rotated.round_().clamp_(0, 255).to(torch.uint8).squeeze(0)
+    return sampled.round_().clamp_(0, 255).to(torch.uint8).squeeze(0)
 
 
 @dataclass
@@ -179,27 +188,36 @@ class ScanAugment:
 
         The window is `cfg.rotate_px` wide so that rotation and scale jitter are
         satisfied by *taking less of it*, never by padding or upsampling.
+
+        With no rotation and no scale jitter this is a plain centre crop, which
+        resamples nothing at all -- the point of `rotation="dihedral"`.
         """
         out = self.cfg.out_px
-        if params.angle:
-            window = rotate_bicubic(window, params.angle)
-        keep = min(int(round(out * params.scale)), window.shape[-1])
-        window = TF.center_crop(window, [keep, keep])
-        if keep != out:
-            window = TF.resize(window, [out, out], InterpolationMode.BICUBIC, antialias=True)
-        return apply_dihedral(window, params.dihedral)
+        if params.angle == 0.0 and params.scale == 1.0:
+            view = TF.center_crop(window, [out, out])
+        else:
+            view = rotate_crop(window, params.angle, out * params.scale, out)
+        return apply_dihedral(view, params.dihedral)
 
-    def macro_view(self, tile: torch.Tensor, params: ScanParams) -> torch.Tensor:
-        """Context view: the whole tile, band-limited down to `out_px`.
+    def macro_source(self, tile: torch.Tensor) -> torch.Tensor:
+        """Band-limit a whole tile down to macro resolution.
+
+        Separate from `macro_view` so that a synthetic overprint can be
+        composited here, at 256 px, rather than on the 1024 px tile: the result
+        is the same to within the resampling, and it is ~18x less arithmetic.
+        """
+        size = self.cfg.out_px + 32
+        return TF.resize(tile, [size, size], InterpolationMode.BILINEAR, antialias=True)
+
+    def macro_view(self, small: torch.Tensor, params: ScanParams) -> torch.Tensor:
+        """Context view, from `macro_source` output.
 
         Downsampling is the point here -- it buys ~10 mm of context without
         touching the micro view's resolution. Only the lossless symmetries are
         applied, so the macro stream never resamples twice.
         """
         out = self.cfg.out_px
-        small = TF.resize(tile, [out + 32, out + 32], InterpolationMode.BILINEAR, antialias=True)
-        small = apply_dihedral(small, params.dihedral)
-        return TF.center_crop(small, [out, out])
+        return TF.center_crop(apply_dihedral(small, params.dihedral), [out, out])
 
     # -------------------------------------------------------------- appearance
 
