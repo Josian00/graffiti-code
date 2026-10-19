@@ -31,7 +31,13 @@ from tqdm import tqdm
 from .config import TrainConfig
 from .data import TileCrops, class_counts, worker_init
 from .losses import build_loss, pos_weight
-from .metrics import format_report, predict, summarise, tune_thresholds
+from .metrics import (
+    aggregate_by_document,
+    format_report,
+    predict,
+    summarise,
+    tune_thresholds,
+)
 from .models import CONVOLUTIONAL, MultiViewNet
 from .labels import NUM_CLASSES
 
@@ -213,21 +219,41 @@ def train(cfg: TrainConfig) -> Path:
 
 @torch.no_grad()
 def evaluate(model, loader, device, cfg: TrainConfig) -> dict[str, float]:
-    """Validation macro-F1 with per-class thresholds tuned on the same split.
+    """Validation metrics. `macro_f1` -- what selection uses -- is per document.
 
-    Thresholds are tuned here rather than left at 0.5 so that model selection
-    is not penalised by miscalibration it would never ship with.
+    Selecting on the crop-level score does not work on this split. Overprinted
+    sheets are held out to validation and test, and their uncertain positives
+    are masked, so the only supervised crop-level positives come from the
+    handful of single-process validation sheets: 40 Inkjet positives from one
+    document, against 1800 negatives. Macro-F1 over that is noise.
+
+    Pooling each document's crops restores full support (every document has a
+    reliable label) and is the decision an examiner actually makes. Thresholds
+    are tuned on the pooled probabilities, not on crop ones -- pooling shrinks
+    probabilities toward the middle, so a crop threshold applied to a document
+    mean barely ever fires.
+
+    A crop-level score is still reported, restricted to single-process sheets
+    where every class is genuinely supervised.
     """
     predictions = predict(model, loader, device, use_tta=False, amp=cfg.amp)
-    thresholds = tune_thresholds(
-        predictions["probabilities"], predictions["targets"], predictions["masks"]
+    probabilities, targets = predictions["probabilities"], predictions["targets"]
+    positions = predictions["positions"]
+
+    pooled, pooled_targets = aggregate_by_document(
+        probabilities, targets, positions, loader.dataset.stems
     )
-    return summarise(
-        predictions["probabilities"],
-        predictions["targets"],
-        thresholds,
-        predictions["masks"],
-    )
+    document = summarise(pooled, pooled_targets, tune_thresholds(pooled, pooled_targets))
+
+    metrics = {"macro_f1": document["macro_f1"], "weighted_f1": document["weighted_f1"]}
+    metrics.update({f"doc_{k}": v for k, v in document.items() if k.startswith("f1/")})
+
+    single = ~loader.dataset.is_overprint[positions]
+    if single.any():
+        crops, crop_targets = probabilities[single], targets[single]
+        crop = summarise(crops, crop_targets, tune_thresholds(crops, crop_targets))
+        metrics["crop_macro_f1"] = crop["macro_f1"]
+    return metrics
 
 
 def save(path: Path, model, cfg: TrainConfig, metrics: dict, step: int) -> None:

@@ -53,45 +53,62 @@ def main(cfg: EvalConfig | None = None) -> None:
     model.to(device).eval()
     print(f"{checkpoint['model']} from step {checkpoint['step']}, dual_view={checkpoint['dual_view']}")
 
+    def report(title, metrics):
+        print(f"\n{title}")
+        for key, value in metrics.items():
+            print(f"  {key:18s} {value:.4f}")
+
     # Thresholds come from validation; the test split never influences them.
-    validation = predict(model, _loader(cfg, cfg.tune_thresholds_on), device, cfg.tta)
-    thresholds = tune_thresholds(
-        validation["probabilities"], validation["targets"], validation["masks"]
+    # Crops and documents get their own, because pooling shrinks probabilities
+    # toward the middle: a crop threshold of 0.95 almost never fires on a
+    # document mean, which silently halves every score.
+    validation_loader = _loader(cfg, cfg.tune_thresholds_on)
+    validation = predict(model, validation_loader, device, cfg.tta)
+    pooled_val, pooled_val_targets = aggregate_by_document(
+        validation["probabilities"], validation["targets"],
+        validation["positions"], validation_loader.dataset.stems,
     )
-    print("thresholds:", {n: round(float(t), 2) for n, t in zip(SHORT_NAMES, thresholds)})
+    document_thresholds = tune_thresholds(pooled_val, pooled_val_targets)
+
+    single_val = ~validation_loader.dataset.is_overprint[validation["positions"]]
+    crop_thresholds = tune_thresholds(
+        validation["probabilities"][single_val], validation["targets"][single_val]
+    )
+    show = lambda t: {n: round(float(v), 2) for n, v in zip(SHORT_NAMES, t)}
+    print("thresholds  document:", show(document_thresholds), "\n            crop:    ", show(crop_thresholds))
 
     held_out = _loader(cfg, cfg.split)
     results = predict(model, held_out, device, cfg.tta)
+    overprinted = held_out.dataset.is_overprint[results["positions"]]
 
-    crop = summarise(
-        results["probabilities"], results["targets"], thresholds, results["masks"]
+    # Crop level only on single-process sheets. On an overprinted sheet the
+    # uncertain positives are masked, so a crop-level score over those is
+    # computed entirely from negatives and is structurally zero.
+    single = ~overprinted
+    report(
+        f"crop level, single-process sheets ({int(single.sum())} crops)",
+        summarise(results["probabilities"][single], results["targets"][single], crop_thresholds),
     )
-    print(f"\ncrop level ({len(results['targets'])} crops, supervised entries only)")
-    for key, value in crop.items():
-        print(f"  {key:18s} {value:.4f}")
 
     pooled, labels = aggregate_by_document(
-        results["probabilities"],
-        results["targets"],
-        results["positions"],
-        held_out.dataset.stems,
+        results["probabilities"], results["targets"],
+        results["positions"], held_out.dataset.stems,
     )
-    document = summarise(pooled, labels, thresholds)
-    print(f"\ndocument level ({len(labels)} documents -- the forensic decision)")
-    for key, value in document.items():
-        print(f"  {key:18s} {value:.4f}")
+    report(
+        f"document level ({len(labels)} documents -- the forensic decision)",
+        summarise(pooled, labels, document_thresholds),
+    )
 
-    overprinted = held_out.dataset.is_overprint[results["positions"]]
-    if overprinted.any():
-        subset = summarise(
-            results["probabilities"][overprinted],
-            results["targets"][overprinted],
-            thresholds,
-            results["masks"][overprinted],
+    # The overprint subset is only meaningful per document: that is the level
+    # at which a two-process sheet is labelled correctly.
+    stems = held_out.dataset.stems[results["positions"]]
+    overprinted_docs = set(stems[overprinted])
+    keep = [i for i, name in enumerate(sorted(set(stems))) if name in overprinted_docs]
+    if keep:
+        report(
+            f"overprinted sheets only ({len(keep)} documents)",
+            summarise(pooled[keep], labels[keep], document_thresholds),
         )
-        print(f"\noverprinted sheets only ({int(overprinted.sum())} crops)")
-        for key, value in subset.items():
-            print(f"  {key:18s} {value:.4f}")
 
 
 if __name__ == "__main__":
