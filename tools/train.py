@@ -7,10 +7,15 @@
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # run by path or with -m
+
 from printpipe.config import TrainConfig
 from printpipe.engine import train
 
-from ._cli import from_command_line
+from tools._cli import from_command_line
 
 
 def main(cfg: TrainConfig | None = None) -> None:

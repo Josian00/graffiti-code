@@ -9,6 +9,11 @@ numbers involve no fitting of any kind.
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # run by path or with -m
+
 import torch
 from torch.utils.data import DataLoader
 
@@ -18,7 +23,7 @@ from printpipe.labels import NUM_CLASSES, SHORT_NAMES
 from printpipe.metrics import aggregate_by_document, predict, summarise, tune_thresholds
 from printpipe.models import MultiViewNet
 
-from ._cli import from_command_line
+from tools._cli import from_command_line
 
 
 def _loader(cfg: EvalConfig, split: str) -> DataLoader:
