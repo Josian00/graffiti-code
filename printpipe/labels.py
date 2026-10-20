@@ -176,21 +176,57 @@ def assign_splits(
             # its quota. Balancing group counts instead leaves classes with a
             # handful of documents in a split.
             keys = sorted(keys, key=lambda k: (-len(groups[k]), k))
-            total = sum(len(groups[k]) for k in keys)
-            quota = [total * w / sum(weights) for w in weights]
-            given = [0.0] * len(splits)
+            share = [w / sum(weights) for w in weights]
+            group_quota = [len(keys) * f for f in share]
+            doc_quota = [sum(len(groups[k]) for k in keys) * f for f in share]
+            given_groups, given_docs = [0.0] * len(splits), [0.0] * len(splits)
             order = list(range(len(splits)))
             rng.shuffle(order)  # break ties differently in each bucket
 
+            def deficit(index: int) -> float:
+                # How many printer/substrate groups a split gets matters more
+                # than how many documents: a class trained on one group cannot
+                # learn substrate-invariant features however many sheets that
+                # group holds. Document balance only breaks ties.
+                groups_short = (group_quota[index] - given_groups[index]) / max(group_quota[index], 1e-9)
+                docs_short = (doc_quota[index] - given_docs[index]) / max(doc_quota[index], 1e-9)
+                return groups_short + 0.3 * docs_short
+
             for key in keys:
-                pick = max(order, key=lambda i: quota[i] - given[i])
-                given[pick] += len(groups[key])
+                pick = max(order, key=deficit)
+                given_groups[pick] += 1
+                given_docs[pick] += len(groups[key])
                 for doc in groups[key]:
                     assignment[doc.stem] = splits[pick]
 
     allocate(single, ("train", "val", "test"), ratios)
     allocate(over, ("val", "test"), (0.5, 0.5))
     return assignment
+
+
+def substrate_coverage(documents: list[Document], splits: dict[str, str]) -> pd.DataFrame:
+    """Printer/substrate groups per class per split.
+
+    Document counts hide the failure that matters. Liquid-Toner can have 12
+    training documents and still be trained on only two groups, both matt
+    135 g, while validation holds glossy 300 g -- a substrate the model has
+    never seen for that class. Training longer then fits matt harder and
+    transfers worse, which looks like the class degrading over time.
+    """
+    rows = []
+    for name in CLASSES:
+        index = CLASSES.index(name)
+        for split in ("train", "val", "test"):
+            chosen = [d for d in documents if splits[d.stem] == split and d.labels[index] > 0.5]
+            rows.append(
+                {
+                    "class": name,
+                    "split": split,
+                    "documents": len(chosen),
+                    "groups": len({d.group for d in chosen}),
+                }
+            )
+    return pd.DataFrame(rows).pivot(index="class", columns="split", values=["documents", "groups"])
 
 
 def documents_to_frame(documents: list[Document], splits: dict[str, str]) -> pd.DataFrame:

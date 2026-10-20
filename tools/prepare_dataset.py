@@ -19,6 +19,7 @@ from printpipe.labels import (
     assign_splits,
     documents_to_frame,
     load_documents,
+    substrate_coverage,
 )
 from printpipe.tiles import DOCUMENTS_TABLE, build_store
 
@@ -37,6 +38,25 @@ def main(cfg: PrepareConfig | None = None) -> None:
         per_class = [int(sum(d.labels[i] for d in chosen)) for i in range(len(CLASSES))]
         overprints = sum(d.is_overprint for d in chosen)
         print(f"  {split:5s} {len(chosen):3d} documents  {overprints:3d} overprinted  per-class {per_class}")
+
+    # Groups, not documents, are what decides whether a class can generalise.
+    coverage = substrate_coverage(documents, splits)
+    print(f"
+printer/substrate groups per class:
+{coverage.to_string()}")
+    thin = [
+        name
+        for name in coverage.index
+        if coverage.loc[name, ("groups", "train")] < 3
+    ]
+    if thin:
+        print(
+            f"
+WARNING: {', '.join(thin)} train on fewer than 3 printer/substrate "
+            "groups.
+  Such a class cannot learn substrate-invariant features, and will "
+            "appear to
+  degrade during training as it fits the groups it does have.")
 
     out_dir = Path(cfg.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
