@@ -84,6 +84,18 @@ class DataConfig:
     noise_sigma: tuple[float, float] = (0.005, 0.02)  # sensor noise
     chroma_shift_p: float = 0.2  # +/-1 px R/B misregistration
 
+    # Camera illumination, measured from flat-field shots of the phone/loupe
+    # rig this model is meant to run on. Its exposure range is 3.36 stops
+    # (10.3x in linear light; only 2.9x in sRGB, because gamma hides it), and
+    # its vignetting tilts a single 224 px crop by 16.5% at the dark end
+    # (26% p90, 48% worst) while drifting channel ratios by up to 0.18.
+    # Applied in linear light, where an exposure change actually is a multiply.
+    exposure_stops: tuple[float, float] = (-3.4, 0.3)
+    exposure_p: float = 0.5
+    illumination_tilt: float = 0.30  # peak-to-peak luminance gradient across a crop
+    illumination_color_tilt: float = 0.18  # extra per-channel spread
+    illumination_p: float = 0.5
+
     # Synthetic overprints: composite a second process onto a single-process
     # crop through its own ink mask. Exact labels, unlike the real overprinted
     # sheets whose document-level labels are wrong for most crops.

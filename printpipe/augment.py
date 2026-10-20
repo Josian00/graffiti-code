@@ -94,6 +94,8 @@ class ScanParams:
     jpeg_quality: int | None
     noise_sigma: float
     chroma_shift: tuple[int, int]
+    exposure: float  # linear-light gain, 1.0 = unchanged
+    illumination: torch.Tensor | None  # (3, 2, 2) corner gains, upsampled over the crop
 
     @classmethod
     def identity(cls) -> "ScanParams":
@@ -114,6 +116,8 @@ class ScanParams:
             jpeg_quality=None,
             noise_sigma=0.0,
             chroma_shift=(0, 0),
+            exposure=1.0,
+            illumination=None,
         )
 
 
@@ -178,6 +182,15 @@ class ScanAugment:
                 cfg.chroma_shift_p,
                 lambda: (int(rng.integers(-1, 2)), int(rng.integers(-1, 2))),
                 (0, 0),
+            ),
+            exposure=sometimes(
+                cfg.exposure_p, lambda: float(2.0 ** uniform(*cfg.exposure_stops)), 1.0
+            ),
+            illumination=sometimes(
+                cfg.illumination_p,
+                lambda: _illumination_corners(
+                    rng, cfg.illumination_tilt, cfg.illumination_color_tilt
+                ),
             ),
         )
 
@@ -249,9 +262,62 @@ class ScanAugment:
         if self.train:
             gains = torch.tensor(params.gains, dtype=torch.float32).view(3, 1, 1)
             image = (image * gains).clamp_(0.0, 1.0)
+            # Exposure before noise: the camera's read noise measured the same
+            # (~0.018) at both exposures, so darkening first is what makes the
+            # dark end correctly noisier in relative terms.
+            image = _apply_illumination(image, params)
             if params.noise_sigma:
                 image = image.add_(torch.randn_like(image) * params.noise_sigma).clamp_(0.0, 1.0)
         return image.sub_(self._mean).div_(self._std)
+
+
+def srgb_to_linear(image: torch.Tensor) -> torch.Tensor:
+    """sRGB in [0,1] to linear light. Exposure is multiplicative here, not in sRGB."""
+    return torch.where(image <= 0.04045, image / 12.92, ((image + 0.055) / 1.055).pow(2.4))
+
+
+def linear_to_srgb(image: torch.Tensor) -> torch.Tensor:
+    return torch.where(
+        image <= 0.0031308, image * 12.92, 1.055 * image.clamp(min=0).pow(1 / 2.4) - 0.055
+    )
+
+
+def _illumination_corners(rng, tilt: float, color_tilt: float) -> torch.Tensor:
+    """Per-channel gains at the four corners of the crop.
+
+    One shared luminance gradient (lens vignetting and uneven lighting) plus a
+    smaller independent per-channel one (the white balance drifting across the
+    frame). Bilinearly upsampled, this gives the smooth low-order field a real
+    flat-field shot shows -- not a uniform shift.
+    """
+    shared = rng.uniform(-tilt / 2, tilt / 2, size=(1, 2, 2))
+    per_channel = rng.uniform(-color_tilt / 2, color_tilt / 2, size=(3, 2, 2))
+    return torch.from_numpy(1.0 + shared + per_channel).float()
+
+
+def _apply_illumination(image: torch.Tensor, params: ScanParams) -> torch.Tensor:
+    """Camera exposure and a smooth illumination field, in linear light.
+
+    Measured from flat-field shots of the target camera: 3.36 stops between its
+    minimum and maximum exposure (10.3x in linear light, though only 2.9x in
+    sRGB because gamma compresses it), with vignetting that tilts a single
+    224 px crop by ~17% at the dark end and drifts its channel ratios by ~0.18.
+    """
+    if params.exposure == 1.0 and params.illumination is None:
+        return image
+
+    linear = srgb_to_linear(image)
+    if params.exposure != 1.0:
+        linear = linear * params.exposure
+    if params.illumination is not None:
+        field = F.interpolate(
+            params.illumination.unsqueeze(0),
+            size=image.shape[-2:],
+            mode="bilinear",
+            align_corners=True,
+        ).squeeze(0)
+        linear = linear * field
+    return linear_to_srgb(linear).clamp_(0.0, 1.0)
 
 
 def _shift_chroma(image: torch.Tensor, shift: tuple[int, int]) -> torch.Tensor:

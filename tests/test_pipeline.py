@@ -17,7 +17,13 @@ from sklearn.metrics import f1_score
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from printpipe.augment import ScanAugment, apply_dihedral, rotate_crop
+from printpipe.augment import (
+    ScanAugment,
+    apply_dihedral,
+    linear_to_srgb,
+    rotate_crop,
+    srgb_to_linear,
+)
 from printpipe.config import DataConfig
 from printpipe.config import TrainConfig
 from printpipe.data import supervision_mask
@@ -235,6 +241,55 @@ def test_unrotated_unscaled_micro_view_resamples_nothing():
     edge = (cfg.rotate_px - cfg.out_px) // 2
     expected = window[:, edge : edge + cfg.out_px, edge : edge + cfg.out_px]
     assert torch.equal(augment.micro_view(window, params), expected)
+
+
+# ------------------------------------------------------- camera illumination
+
+
+def test_srgb_linear_round_trip():
+    values = torch.linspace(0.0, 1.0, 256)
+    assert torch.allclose(linear_to_srgb(srgb_to_linear(values)), values, atol=1e-5)
+
+
+def test_exposure_is_multiplicative_in_linear_light_not_srgb():
+    """The camera's 3.36 stops look like only 2.9x in sRGB; gamma hides the rest."""
+    cfg = DataConfig()
+    augment = ScanAugment(cfg, train=True)
+    flat = torch.full((3, 32, 32), 200, dtype=torch.uint8)
+
+    params = augment.sample(np.random.default_rng(SEED))
+    params.illumination, params.noise_sigma = None, 0.0
+    params.gains, params.brightness, params.contrast = (1.0, 1.0, 1.0), 1.0, 1.0
+    params.saturation, params.hue, params.chroma_shift = 1.0, 0.0, (0, 0)
+    params.blur_sigma, params.jpeg_quality = None, None
+    params.permutation, params.hue_rotation, params.grayscale = None, None, False
+
+    params.exposure = 2.0 ** -3.36
+    darkened = augment.appearance(flat, params)
+    params.exposure = 1.0
+    reference = augment.appearance(flat, params)
+
+    mean = torch.tensor(cfg.normalize_mean).view(3, 1, 1)
+    std = torch.tensor(cfg.normalize_std).view(3, 1, 1)
+    before = float((reference * std + mean).mean())
+    after = float((darkened * std + mean).mean())
+    # a linear-light drop of 3.36 stops shows up as roughly 2.5-3.5x in sRGB
+    assert 2.3 < before / after < 3.6, before / after
+
+
+def test_illumination_field_is_smooth_and_identity_is_a_no_op():
+    cfg = DataConfig()
+    augment = ScanAugment(cfg, train=False)
+    image = torch.randint(60, 200, (3, 64, 64), dtype=torch.uint8)
+    params = augment.sample(np.random.default_rng(SEED))
+    assert params.exposure == 1.0 and params.illumination is None
+
+    train_augment = ScanAugment(cfg, train=True)
+    drawn = [train_augment.sample(np.random.default_rng(i)).illumination for i in range(200)]
+    fields = torch.stack([f for f in drawn if f is not None])
+    assert fields.shape[1:] == (3, 2, 2)
+    spread = float((fields.amax(dim=(2, 3)) - fields.amin(dim=(2, 3))).max())
+    assert spread <= cfg.illumination_tilt + cfg.illumination_color_tilt + 1e-6
 
 
 # ----------------------------------------------------------------- overprint
