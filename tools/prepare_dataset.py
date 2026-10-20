@@ -13,8 +13,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # run by path or with -m
 
-from pathlib import Path
-
 from printpipe.config import PrepareConfig
 from printpipe.labels import (
     CLASSES,
