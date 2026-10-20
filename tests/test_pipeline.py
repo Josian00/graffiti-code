@@ -29,7 +29,7 @@ from printpipe.config import TrainConfig
 from printpipe.data import supervision_mask
 from printpipe.engine import LAYER_BANDS, cosine_with_warmup, parameter_groups
 from printpipe.labels import CLASSES, canonical, group_key
-from printpipe.losses import MaskedAsymmetricLoss, MaskedBCE, pos_weight
+from printpipe.losses import MaskedAsymmetricLoss, MaskedBCE, build_loss, pos_weight
 from printpipe.metrics import f1_per_class, mean_auc, summarise, tune_thresholds
 from printpipe.overprint import composite
 
@@ -162,6 +162,32 @@ def test_asymmetric_loss_reduces_to_bce_without_focusing():
         torch.nn.functional.binary_cross_entropy_with_logits(logits, targets),
         atol=1e-5,
     )
+
+
+def test_every_loss_actually_uses_the_class_weights():
+    """build_loss silently dropped `weights` for ASL, so the rarest class --
+    pos_weight 7.17 -- was trained unweighted in every run."""
+    torch.manual_seed(SEED)
+    logits, targets = torch.randn(200, 4), (torch.rand(200, 4) > 0.7).float()
+    mask = torch.ones_like(targets)
+    flat, skewed = torch.ones(4), torch.tensor([1.0, 8.0, 1.0, 1.0])
+
+    for name in ("bce", "asl"):
+        cfg = TrainConfig()
+        a = build_loss(name, flat, cfg)(logits, targets, mask)
+        b = build_loss(name, skewed, cfg)(logits, targets, mask)
+        assert not torch.allclose(a, b), f"{name} ignores its class weights"
+
+
+def test_asl_weights_raise_the_cost_of_missing_a_rare_positive():
+    torch.manual_seed(SEED)
+    targets = torch.zeros(1, 2)
+    targets[0, 1] = 1.0                      # class 1 present, and predicted wrongly
+    logits = torch.tensor([[2.0, -2.0]])
+    mask = torch.ones_like(targets)
+    light = MaskedAsymmetricLoss(weights=torch.tensor([1.0, 1.0]))(logits, targets, mask)
+    heavy = MaskedAsymmetricLoss(weights=torch.tensor([1.0, 8.0]))(logits, targets, mask)
+    assert heavy > light
 
 
 def test_pos_weight_is_negatives_over_positives():

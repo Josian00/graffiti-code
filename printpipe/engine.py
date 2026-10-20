@@ -200,6 +200,9 @@ def train(cfg: TrainConfig) -> Path:
                     save(out_dir / "best.pt", scored, cfg, metrics, step)
                 else:
                     stale += 1
+                # Kept so a run that peaks early can be compared against where
+                # it actually ended, rather than only against its own best.
+                save(out_dir / "last.pt", scored, cfg, metrics, step)
 
                 elapsed = (time.time() - started) / 3600
                 if stale >= cfg.patience_evals:

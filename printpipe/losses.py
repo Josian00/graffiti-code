@@ -50,17 +50,27 @@ class MaskedAsymmetricLoss(nn.Module):
     beats plain weighted BCE on imbalanced multi-label problems.
     """
 
-    def __init__(self, gamma_neg: float = 4.0, gamma_pos: float = 0.0, clip: float = 0.05):
+    def __init__(
+        self,
+        gamma_neg: float = 4.0,
+        gamma_pos: float = 0.0,
+        clip: float = 0.05,
+        weights: torch.Tensor | None = None,
+    ):
         super().__init__()
         self.gamma_neg, self.gamma_pos, self.clip = gamma_neg, gamma_pos, clip
+        # Per-class weight on the positive term, the same role `pos_weight`
+        # plays for BCE. Without it the rarest class gets no help: gamma_neg
+        # discounts easy negatives but does nothing to raise a rare positive.
+        self.register_buffer("weights", torch.ones(1) if weights is None else weights)
 
     def forward(self, logits, targets, mask):
         positive = torch.sigmoid(logits)
         negative = (1.0 - positive + self.clip).clamp(max=1.0)
 
-        loss = targets * torch.log(positive.clamp(min=1e-8)) + (1 - targets) * torch.log(
-            negative.clamp(min=1e-8)
-        )
+        loss = self.weights * targets * torch.log(positive.clamp(min=1e-8)) + (
+            1 - targets
+        ) * torch.log(negative.clamp(min=1e-8))
         with torch.no_grad():
             focus = positive * targets + (negative - self.clip).clamp(min=0.0) * (1 - targets)
             exponent = self.gamma_pos * targets + self.gamma_neg * (1 - targets)
@@ -72,5 +82,5 @@ def build_loss(name: str, weights: torch.Tensor, cfg) -> nn.Module:
     if name == "bce":
         return MaskedBCE(weights)
     if name == "asl":
-        return MaskedAsymmetricLoss(cfg.asl_gamma_neg, cfg.asl_gamma_pos, cfg.asl_clip)
+        return MaskedAsymmetricLoss(cfg.asl_gamma_neg, cfg.asl_gamma_pos, cfg.asl_clip, weights)
     raise KeyError(f"unknown loss {name!r}; use 'bce' or 'asl'")
