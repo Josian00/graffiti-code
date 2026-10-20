@@ -24,7 +24,7 @@ from printpipe.data import supervision_mask
 from printpipe.engine import LAYER_BANDS, cosine_with_warmup, parameter_groups
 from printpipe.labels import CLASSES, canonical, group_key
 from printpipe.losses import MaskedAsymmetricLoss, MaskedBCE, pos_weight
-from printpipe.metrics import f1_per_class, summarise, tune_thresholds
+from printpipe.metrics import f1_per_class, mean_auc, summarise, tune_thresholds
 from printpipe.overprint import composite
 
 SEED = 0
@@ -99,6 +99,32 @@ def test_tuned_thresholds_never_lose_to_a_fixed_half():
     fixed = f1_per_class(probabilities, targets, np.full(targets.shape[1], 0.5))
     tuned = f1_per_class(probabilities, targets, tune_thresholds(probabilities, targets))
     assert (tuned + 1e-9 >= fixed).all()
+
+
+def test_mean_auc_is_stable_where_thresholded_f1_quantises():
+    """Validation has 5 Liquid-Toner documents, so its F1 jumps by ~0.2 per flip."""
+    rng = np.random.default_rng(SEED)
+    positives, negatives = 5, 60
+    targets = np.zeros((positives + negatives, 1), dtype=np.float32)
+    targets[:positives] = 1.0
+
+    # A ranking that degrades smoothly as one positive is pushed down the list.
+    f1_values, auc_values = [], []
+    for demotion in np.linspace(0.9, 0.1, 9):
+        probabilities = np.concatenate(
+            [np.full(positives - 1, 0.9), [demotion], rng.uniform(0, 0.5, negatives)]
+        ).astype(np.float32).reshape(-1, 1)
+        f1_values.append(f1_per_class(probabilities, targets, np.array([0.5]))[0])
+        auc_values.append(mean_auc(probabilities, targets))
+
+    assert max(np.abs(np.diff(auc_values))) < max(np.abs(np.diff(f1_values)))
+    assert 0.0 <= min(auc_values) and max(auc_values) <= 1.0
+
+
+def test_mean_auc_skips_classes_with_no_negatives():
+    targets = np.array([[1.0, 1.0], [0.0, 1.0]], dtype=np.float32)
+    probabilities = np.array([[0.9, 0.5], [0.1, 0.5]], dtype=np.float32)
+    assert mean_auc(probabilities, targets) == 1.0  # second class is all-positive, skipped
 
 
 # --------------------------------------------------------------------- losses

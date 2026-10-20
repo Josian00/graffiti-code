@@ -110,6 +110,10 @@ class TrainConfig:
     max_steps: int = 40_000
     warmup_steps: int = 1_000
     eval_every: int = 1_000
+    # What early stopping watches. "auc" is threshold-free, so a rare class
+    # with five validation documents cannot lurch the score by 0.2 when one
+    # of them flips; "macro_f1" and "weighted_f1" are the thresholded views.
+    select_on: str = "auc"
     patience_evals: int = 10  # stop after this many evaluations without progress
     min_delta: float = 1e-3
     max_hours: float = 12.0

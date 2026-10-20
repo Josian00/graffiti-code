@@ -34,6 +34,7 @@ from .losses import build_loss, pos_weight
 from .metrics import (
     aggregate_by_document,
     format_report,
+    mean_auc,
     predict,
     summarise,
     tune_thresholds,
@@ -193,8 +194,9 @@ def train(cfg: TrainConfig) -> Path:
                     writer.add_scalar(f"val/{key}", value, step)
                 progress.write(format_report(f"step {step}", metrics))
 
-                if metrics["macro_f1"] > best + cfg.min_delta:
-                    best, best_step, stale = metrics["macro_f1"], step, 0
+                score = metrics[cfg.select_on]
+                if score > best + cfg.min_delta:
+                    best, best_step, stale = score, step, 0
                     save(out_dir / "best.pt", scored, cfg, metrics, step)
                 else:
                     stale += 1
@@ -213,7 +215,7 @@ def train(cfg: TrainConfig) -> Path:
 
     progress.close()
     writer.close()
-    print(f"best val macro-F1 {best:.4f} at step {best_step}", flush=True)
+    print(f"best val {cfg.select_on} {best:.4f} at step {best_step}", flush=True)
     return out_dir / "best.pt"
 
 
@@ -245,7 +247,11 @@ def evaluate(model, loader, device, cfg: TrainConfig) -> dict[str, float]:
     )
     document = summarise(pooled, pooled_targets, tune_thresholds(pooled, pooled_targets))
 
-    metrics = {"macro_f1": document["macro_f1"], "weighted_f1": document["weighted_f1"]}
+    metrics = {
+        "auc": mean_auc(pooled, pooled_targets),
+        "macro_f1": document["macro_f1"],
+        "weighted_f1": document["weighted_f1"],
+    }
     metrics.update({f"doc_{k}": v for k, v in document.items() if k.startswith("f1/")})
 
     single = ~loader.dataset.is_overprint[positions]

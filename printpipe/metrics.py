@@ -55,6 +55,25 @@ def summarise(
     }
 
 
+def mean_auc(probabilities: np.ndarray, targets: np.ndarray) -> float:
+    """Mean per-class ROC AUC, skipping classes that are all one label.
+
+    Used for model selection because it needs no threshold. A thresholded F1
+    over a class with five positive documents can only land on a handful of
+    values -- 0.75, 0.67, 0.57, 0.40 -- so it lurches by 0.2 when a single
+    document flips, and early stopping ends up chasing that rather than the
+    model. AUC ranks instead of thresholding, so it degrades gracefully.
+    """
+    from sklearn.metrics import roc_auc_score
+
+    scores = [
+        roc_auc_score(targets[:, i] > 0.5, probabilities[:, i])
+        for i in range(targets.shape[1])
+        if 0 < (targets[:, i] > 0.5).sum() < len(targets)
+    ]
+    return float(np.mean(scores)) if scores else 0.0
+
+
 def tune_thresholds(
     probabilities: np.ndarray,
     targets: np.ndarray,
