@@ -36,6 +36,7 @@ class PrepareConfig:
     paper_line_fraction: float = 0.20  # sheet rows/columns are this bright-fraction full
     roi_margin_px: int = 512  # inset past crop marks, registration marks and edge text
     split_ratios: tuple[float, float, float] = (0.7, 0.15, 0.15)
+    resplit: bool = False  # reassign splits over an existing store, no re-tiling
     seed: int = 0
 
 
