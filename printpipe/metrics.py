@@ -56,7 +56,11 @@ def summarise(
 
 
 def fit_temperature(
-    logits: np.ndarray, targets: np.ndarray, mask: np.ndarray | None = None, steps: int = 300
+    logits: np.ndarray,
+    targets: np.ndarray,
+    mask: np.ndarray | None = None,
+    steps: int = 300,
+    bounds: tuple[float, float] = (0.25, 10.0),
 ) -> np.ndarray:
     """Per-class temperature that minimises NLL on held-out data.
 
@@ -65,6 +69,12 @@ def fit_temperature(
     are untouched; it only makes the probability mean what it says. Per class
     rather than one global value, because the classes are differently
     imbalanced and so differently over-confident.
+
+    `bounds` matters. A class whose supervised validation positives are thin
+    -- Inkjet has had as few as 40, from one document -- lets the optimiser
+    drive its temperature to infinity, which is just predicting the base rate
+    for everything. Unbounded, it fitted 66320 and made calibration worse.
+    Hitting a bound means the fit is degenerate, and is reported as such.
     """
     z = torch.from_numpy(logits).float()
     y = torch.from_numpy(targets).float()
@@ -82,7 +92,16 @@ def fit_temperature(
         return loss
 
     optimiser.step(closure)
-    return log_temperature.detach().exp().clamp(min=1e-3).numpy()
+    fitted = log_temperature.detach().exp().numpy()
+    clamped = np.clip(fitted, *bounds)
+    if not np.allclose(fitted, clamped, rtol=1e-3):
+        runaway = np.flatnonzero(~np.isclose(fitted, clamped, rtol=1e-3))
+        print(
+            f"  note: temperature hit its bounds for class index {runaway.tolist()} "
+            f"(raw {np.round(fitted[runaway], 1).tolist()}); too few supervised "
+            "validation positives to calibrate that class."
+        )
+    return clamped
 
 
 def apply_temperature(logits: np.ndarray, temperature: np.ndarray) -> np.ndarray:
