@@ -12,15 +12,43 @@ import torch
 from torch import nn
 
 
-def pos_weight(counts: np.ndarray, total: int, clip: float = 10.0) -> torch.Tensor:
+def effective_positive_rate(
+    counts: np.ndarray, total: int, overprint_p: float = 0.0
+) -> np.ndarray:
+    """Positive rate per class as the model actually sees it during training.
+
+    Synthetic overprints add a second class to a share of the crops, so the
+    static label table understates every rate -- most for the rarest class,
+    which is the one the weighting matters for. A base crop gets a donor with
+    probability `overprint_p`, drawn from the other classes, so each class
+    picks up roughly `overprint_p * (1 - its own rate) / (num_classes - 1)`.
+    """
+    static = np.maximum(counts, 1.0) / max(total, 1)
+    others = max(len(counts) - 1, 1)
+    return np.clip(static + overprint_p * (1.0 - static) / others, 1e-6, 1.0)
+
+
+def pos_weight(
+    counts: np.ndarray,
+    total: int,
+    clip: float = 10.0,
+    overprint_p: float = 0.0,
+    power: float = 1.0,
+) -> torch.Tensor:
     """`BCEWithLogitsLoss` pos_weight: negatives over positives, per class.
 
-    The old formula was `sum(counts) / (num_classes * counts)`, which is a
+    The original formula was `sum(counts) / (num_classes * counts)`, a
     class-frequency ratio rather than the negative/positive ratio the argument
-    is defined as.
+    is defined as. It is now computed from the *effective* rate, so synthetic
+    overprints are accounted for.
+
+    `power` damps the whole thing. Asymmetric loss already corrects imbalance
+    through `gamma_neg`, so weighting it at full strength corrects twice and
+    leaves the model over-predicting the rare classes.
     """
-    counts = np.maximum(counts, 1.0)
-    return torch.tensor(np.clip((total - counts) / counts, 1.0, clip), dtype=torch.float32)
+    rate = effective_positive_rate(counts, total, overprint_p)
+    weights = np.clip((1.0 - rate) / rate, 1.0, clip) ** power
+    return torch.tensor(weights, dtype=torch.float32)
 
 
 def _masked_mean(loss: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:

@@ -29,7 +29,13 @@ from printpipe.config import TrainConfig
 from printpipe.data import supervision_mask
 from printpipe.engine import LAYER_BANDS, cosine_with_warmup, parameter_groups
 from printpipe.labels import CLASSES, canonical, group_key
-from printpipe.losses import MaskedAsymmetricLoss, MaskedBCE, build_loss, pos_weight
+from printpipe.losses import (
+    MaskedAsymmetricLoss,
+    MaskedBCE,
+    build_loss,
+    effective_positive_rate,
+    pos_weight,
+)
 from printpipe.metrics import f1_per_class, mean_auc, summarise, tune_thresholds
 from printpipe.overprint import composite
 
@@ -193,6 +199,31 @@ def test_asl_weights_raise_the_cost_of_missing_a_rare_positive():
 def test_pos_weight_is_negatives_over_positives():
     weights = pos_weight(np.array([100.0, 50.0, 25.0]), total=500, clip=10.0)
     assert weights.tolist() == [4.0, 9.0, 10.0]  # last one clipped from 19
+
+
+def test_synthetic_overprints_raise_the_effective_positive_rate():
+    """Weighting off the static table over-weights the rarest class most."""
+    counts, total = np.array([920.0, 440.0, 960.0, 840.0]), 3160
+    static = counts / total
+    effective = effective_positive_rate(counts, total, overprint_p=0.35)
+
+    assert (effective > static).all()
+    rarest, commonest = int(np.argmin(static)), int(np.argmax(static))
+    inflation = effective / static
+    assert inflation[rarest] > inflation[commonest]  # the rare class gains most
+
+    unaware = pos_weight(counts, total, overprint_p=0.0)
+    aware = pos_weight(counts, total, overprint_p=0.35)
+    assert aware[rarest] < unaware[rarest] * 0.75  # and is most over-weighted without it
+    assert torch.allclose(pos_weight(counts, total, overprint_p=0.0), unaware)
+
+
+def test_pos_weight_power_damps_the_correction():
+    counts, total = np.array([920.0, 440.0, 960.0, 840.0]), 3160
+    full = pos_weight(counts, total, overprint_p=0.35, power=1.0)
+    half = pos_weight(counts, total, overprint_p=0.35, power=0.5)
+    assert (half <= full + 1e-6).all() and (half >= 1.0).all()
+    assert torch.allclose(half, full.sqrt(), atol=1e-5)
 
 
 # -------------------------------------------------------------------- engine

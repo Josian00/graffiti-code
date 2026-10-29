@@ -136,6 +136,10 @@ class TrainConfig:
     asl_gamma_pos: float = 0.0
     asl_clip: float = 0.05
     pos_weight_clip: float = 10.0
+    # Damps the class weighting. ASL's gamma_neg already corrects imbalance,
+    # so weighting it at full strength corrects twice: the model over-predicts
+    # the rare classes and saturates (39% of probabilities above 0.9).
+    pos_weight_power: float = 0.5
 
     ema_decay: float = 0.999  # <=0 disables
     amp: bool = True  # bfloat16; the RTX 3070 supports it, no GradScaler needed

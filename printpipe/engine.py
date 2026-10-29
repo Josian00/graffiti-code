@@ -142,7 +142,13 @@ def train(cfg: TrainConfig) -> Path:
     ).to(device)
 
     counts = class_counts(cfg.data, "train")
-    weights = pos_weight(counts, int(len(train_loader.dataset)), cfg.pos_weight_clip).to(device)
+    weights = pos_weight(
+        counts,
+        int(len(train_loader.dataset)),
+        cfg.pos_weight_clip,
+        overprint_p=cfg.data.overprint_p,
+        power=cfg.pos_weight_power,
+    ).to(device)
     loss_fn = build_loss(cfg.loss, weights, cfg).to(device)
     print(f"class positives {counts.tolist()}  pos_weight {weights.tolist()}", flush=True)
 
