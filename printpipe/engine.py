@@ -247,7 +247,12 @@ def evaluate(model, loader, device, cfg: TrainConfig) -> dict[str, float]:
     A crop-level score is still reported, restricted to single-process sheets
     where every class is genuinely supervised.
     """
-    predictions = predict(model, loader, device, use_tta=False)
+    # bfloat16 here, float32 in tools/evaluate.py. Selection is by AUC, which
+    # is a ranking, so bfloat16's ~5e-4 logit grid cannot affect it -- whereas
+    # float32 at the evaluation batch shape is one cudnn.benchmark away from
+    # an exhaustive algorithm search near the 8 GB limit, which hung a run for
+    # an hour. Precise probabilities are the reporting tool's job.
+    predictions = predict(model, loader, device, use_tta=False, amp=cfg.amp)
     probabilities, targets = predictions["probabilities"], predictions["targets"]
     positions = predictions["positions"]
 

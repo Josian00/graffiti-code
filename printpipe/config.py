@@ -171,7 +171,9 @@ class EvalConfig:
     data: DataConfig = field(default_factory=DataConfig)
     checkpoint: str = "runs/convnext_dualview/best.pt"
     split: str = "test"
-    batch_size: int = 64
+    # Smaller than training's: this tool runs float32 for precise confidences,
+    # and float32 at 224px needs a modest batch to stay clear of the 8 GB limit.
+    batch_size: int = 24
     crops_per_tile: int = 4  # deterministic coverage of each tile
     tta: bool = True  # average logits over the 8 lossless dihedral transforms
     tune_thresholds_on: str = "val"  # per-class thresholds beat a fixed 0.5
