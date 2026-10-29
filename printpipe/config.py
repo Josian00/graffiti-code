@@ -102,6 +102,16 @@ class DataConfig:
     # sheets whose document-level labels are wrong for most crops.
     overprint_p: float = 0.35
 
+    # Divide each crop by its own paper white before the fixed normalisation.
+    # Exposure carries no class information -- it is a camera setting -- so
+    # this removes the degree of freedom outright instead of hoping the
+    # augmentation covers it. It is what a densitometer does: ink density is
+    # measured relative to the substrate, which is what makes the reading
+    # device-independent. Applied at train and test alike.
+    white_normalize: bool = True
+    white_percentile: float = 99.0
+    white_floor: float = 0.25  # a crop buried in solid ink must not be rescaled wildly
+
     normalize_mean: tuple[float, float, float] = (0.485, 0.456, 0.406)
     normalize_std: tuple[float, float, float] = (0.229, 0.224, 0.225)
 
@@ -165,4 +175,5 @@ class EvalConfig:
     crops_per_tile: int = 4  # deterministic coverage of each tile
     tta: bool = True  # average logits over the 8 lossless dihedral transforms
     tune_thresholds_on: str = "val"  # per-class thresholds beat a fixed 0.5
+    calibrate: bool = True  # temperature-scale the probabilities, fitted on val
     num_workers: int = 8

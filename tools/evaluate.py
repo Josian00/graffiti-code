@@ -20,7 +20,15 @@ from torch.utils.data import DataLoader
 from printpipe.config import EvalConfig
 from printpipe.data import TileCrops, worker_init
 from printpipe.labels import NUM_CLASSES, SHORT_NAMES
-from printpipe.metrics import aggregate_by_document, predict, summarise, tune_thresholds
+from printpipe.metrics import (
+    aggregate_by_document,
+    apply_temperature,
+    expected_calibration_error,
+    fit_temperature,
+    predict,
+    summarise,
+    tune_thresholds,
+)
 from printpipe.models import MultiViewNet
 
 from tools._cli import from_command_line
@@ -70,6 +78,16 @@ def main(cfg: EvalConfig | None = None) -> None:
     )
     document_thresholds = tune_thresholds(pooled_val, pooled_val_targets)
 
+    # Temperature scaling, fitted on validation. It divides the logits by a
+    # learned per-class scalar, so it cannot reorder anything -- AUC and the
+    # thresholds are untouched -- it only makes the probability mean what it
+    # says. Per class because the classes are differently imbalanced and so
+    # differently over-confident.
+    temperature = fit_temperature(
+        validation["logits"], validation["targets"], validation["masks"]
+    )
+    print("temperature:", {n: round(float(t), 3) for n, t in zip(SHORT_NAMES, temperature)})
+
     single_val = ~validation_loader.dataset.is_overprint[validation["positions"]]
     crop_thresholds = tune_thresholds(
         validation["probabilities"][single_val], validation["targets"][single_val]
@@ -79,6 +97,13 @@ def main(cfg: EvalConfig | None = None) -> None:
 
     held_out = _loader(cfg, cfg.split)
     results = predict(model, held_out, device, cfg.tta)
+    if cfg.calibrate:
+        raw = results["probabilities"]
+        results["probabilities"] = apply_temperature(results["logits"], temperature)
+        before = expected_calibration_error(raw, results["targets"])
+        after = expected_calibration_error(results["probabilities"], results["targets"])
+        print(f"calibration (crop level):  ECE {before:.4f} -> {after:.4f}   "
+              f"above 0.9: {(raw > 0.9).mean():.1%} -> {(results['probabilities'] > 0.9).mean():.1%}")
     overprinted = held_out.dataset.is_overprint[results["positions"]]
 
     # Crop level only on single-process sheets. On an overprinted sheet the

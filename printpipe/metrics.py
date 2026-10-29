@@ -55,6 +55,56 @@ def summarise(
     }
 
 
+def fit_temperature(
+    logits: np.ndarray, targets: np.ndarray, mask: np.ndarray | None = None, steps: int = 300
+) -> np.ndarray:
+    """Per-class temperature that minimises NLL on held-out data.
+
+    Temperature scaling divides the logits by a learned positive scalar before
+    the sigmoid. It cannot change any ranking, so AUC and the tuned thresholds
+    are untouched; it only makes the probability mean what it says. Per class
+    rather than one global value, because the classes are differently
+    imbalanced and so differently over-confident.
+    """
+    z = torch.from_numpy(logits).float()
+    y = torch.from_numpy(targets).float()
+    w = torch.ones_like(y) if mask is None else torch.from_numpy(mask).float()
+
+    log_temperature = torch.zeros(logits.shape[1], requires_grad=True)
+    optimiser = torch.optim.LBFGS([log_temperature], lr=0.1, max_iter=steps)
+
+    def closure():
+        optimiser.zero_grad()
+        scaled = z / log_temperature.exp().clamp(min=1e-3)
+        loss = torch.nn.functional.binary_cross_entropy_with_logits(scaled, y, reduction="none")
+        loss = loss.mul(w).sum() / w.sum().clamp(min=1.0)
+        loss.backward()
+        return loss
+
+    optimiser.step(closure)
+    return log_temperature.detach().exp().clamp(min=1e-3).numpy()
+
+
+def apply_temperature(logits: np.ndarray, temperature: np.ndarray) -> np.ndarray:
+    """Logits to calibrated probabilities."""
+    return 1.0 / (1.0 + np.exp(-logits / np.maximum(temperature, 1e-3)))
+
+
+def expected_calibration_error(
+    probabilities: np.ndarray, targets: np.ndarray, bins: int = 15
+) -> float:
+    """Mean gap between confidence and accuracy, over equal-width bins."""
+    confidence = np.where(probabilities >= 0.5, probabilities, 1.0 - probabilities)
+    correct = (probabilities >= 0.5) == (targets > 0.5)
+    edges = np.linspace(0.5, 1.0, bins + 1)
+    error, total = 0.0, confidence.size
+    for low, high in zip(edges[:-1], edges[1:]):
+        inside = (confidence >= low) & (confidence < high if high < 1.0 else confidence <= 1.0)
+        if inside.any():
+            error += inside.sum() / total * abs(confidence[inside].mean() - correct[inside].mean())
+    return float(error)
+
+
 def mean_auc(probabilities: np.ndarray, targets: np.ndarray) -> float:
     """Mean per-class ROC AUC, skipping classes that are all one label.
 
@@ -121,13 +171,15 @@ def predict(model, loader, device, use_tta: bool = False, amp: bool = True) -> d
                 ).mean(0)
             else:
                 logits = model(views)
-        outputs.append(torch.sigmoid(logits.float()).cpu().numpy())
+        outputs.append(logits.float().cpu().numpy())
         targets.append(label.numpy())
         masks.append(mask.numpy())
         positions.append(position.numpy())
 
+    raw = np.concatenate(outputs)
     return {
-        "probabilities": np.concatenate(outputs),
+        "logits": raw,
+        "probabilities": 1.0 / (1.0 + np.exp(-raw)),
         "targets": np.concatenate(targets),
         "masks": np.concatenate(masks),
         "positions": np.concatenate(positions),

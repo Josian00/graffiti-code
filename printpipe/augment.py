@@ -260,6 +260,8 @@ class ScanAugment:
 
         image = image.to(torch.float32).div_(255.0)
         if self.train:
+            # (exposure and the illumination field are applied below, so that
+            #  white normalisation afterwards sees them and cancels them)
             gains = torch.tensor(params.gains, dtype=torch.float32).view(3, 1, 1)
             image = (image * gains).clamp_(0.0, 1.0)
             # Exposure before noise: the camera's read noise measured the same
@@ -268,6 +270,9 @@ class ScanAugment:
             image = _apply_illumination(image, params)
             if params.noise_sigma:
                 image = image.add_(torch.randn_like(image) * params.noise_sigma).clamp_(0.0, 1.0)
+
+        if self.cfg.white_normalize:
+            image = normalize_to_paper_white(image, self.cfg.white_percentile, self.cfg.white_floor)
         return image.sub_(self._mean).div_(self._std)
 
 
@@ -318,6 +323,25 @@ def _apply_illumination(image: torch.Tensor, params: ScanParams) -> torch.Tensor
         ).squeeze(0)
         linear = linear * field
     return linear_to_srgb(linear).clamp_(0.0, 1.0)
+
+
+def normalize_to_paper_white(
+    image: torch.Tensor, percentile: float = 99.0, floor: float = 0.25
+) -> torch.Tensor:
+    """Divide a float crop by its own per-channel paper white.
+
+    Absolute exposure carries no class information -- it is a camera setting --
+    so removing it outright beats hoping the augmentation spans it. Measuring
+    ink against the substrate is what a densitometer does, and it is what makes
+    the reading device-independent; it cancels a per-channel illuminant gain at
+    the same time.
+
+    `floor` stops a crop buried in solid ink, whose brightest pixel is still
+    dark, from being rescaled wildly.
+    """
+    flat = image.reshape(image.shape[0], -1)[:, ::4]
+    white = torch.quantile(flat, percentile / 100.0, dim=1).clamp(min=floor).view(-1, 1, 1)
+    return (image / white).clamp_(0.0, 1.0)
 
 
 def _shift_chroma(image: torch.Tensor, shift: tuple[int, int]) -> torch.Tensor:

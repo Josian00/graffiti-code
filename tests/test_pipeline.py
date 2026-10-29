@@ -21,6 +21,7 @@ from printpipe.augment import (
     ScanAugment,
     apply_dihedral,
     linear_to_srgb,
+    normalize_to_paper_white,
     rotate_crop,
     srgb_to_linear,
 )
@@ -36,7 +37,15 @@ from printpipe.losses import (
     effective_positive_rate,
     pos_weight,
 )
-from printpipe.metrics import f1_per_class, mean_auc, summarise, tune_thresholds
+from printpipe.metrics import (
+    apply_temperature,
+    expected_calibration_error,
+    f1_per_class,
+    fit_temperature,
+    mean_auc,
+    summarise,
+    tune_thresholds,
+)
 from printpipe.overprint import composite
 
 SEED = 0
@@ -309,8 +318,12 @@ def test_srgb_linear_round_trip():
 
 
 def test_exposure_is_multiplicative_in_linear_light_not_srgb():
-    """The camera's 3.36 stops look like only 2.9x in sRGB; gamma hides the rest."""
-    cfg = DataConfig()
+    """The camera's 3.36 stops look like only 2.9x in sRGB; gamma hides the rest.
+
+    White normalisation is off here so the exposure change is observable; with
+    it on, cancelling this is exactly the point (see the test above).
+    """
+    cfg = DataConfig(white_normalize=False)
     augment = ScanAugment(cfg, train=True)
     flat = torch.full((3, 32, 32), 200, dtype=torch.uint8)
 
@@ -347,6 +360,52 @@ def test_illumination_field_is_smooth_and_identity_is_a_no_op():
     assert fields.shape[1:] == (3, 2, 2)
     spread = float((fields.amax(dim=(2, 3)) - fields.amin(dim=(2, 3))).max())
     assert spread <= cfg.illumination_tilt + cfg.illumination_color_tilt + 1e-6
+
+
+def test_paper_white_normalisation_cancels_exposure():
+    """Exposure is a camera setting, so it is removed rather than augmented over."""
+    torch.manual_seed(SEED)
+    # Paper white near 0.80, as the real scans measure; a crop whose white sits
+    # at 0.95 clips as soon as it is brightened, and clipped highlights are
+    # gone for good -- no normalisation recovers them.
+    crop = (torch.rand(3, 96, 96) * 0.55 + 0.25).clamp(0, 1)
+
+    def expose(x, stops):
+        return linear_to_srgb(srgb_to_linear(x) * (2.0**stops)).clamp(0, 1)
+
+    reference = normalize_to_paper_white(crop)
+    for stops in (-2.0, -1.0, 0.3):
+        plain = (expose(crop, stops) - crop).abs().mean()
+        whitened = (normalize_to_paper_white(expose(crop, stops)) - reference).abs().mean()
+        assert whitened < plain / 4, (stops, float(plain), float(whitened))
+
+
+def test_paper_white_floor_protects_a_crop_buried_in_ink():
+    dark = torch.full((3, 32, 32), 0.05)
+    out = normalize_to_paper_white(dark, floor=0.25)
+    assert out.max() <= 1.0 and out.max() < 0.3  # not blown up to white
+
+
+# -------------------------------------------------------------- calibration
+
+
+def test_temperature_scaling_improves_calibration_without_reordering():
+    from sklearn.metrics import roc_auc_score
+
+    rng = np.random.default_rng(SEED)
+    targets = (rng.random((4000, 4)) > 0.65).astype(np.float32)
+    logits = ((targets * 3 - 1.5 + rng.normal(0, 1, (4000, 4))) * 2.5).astype(np.float32)
+
+    before = 1.0 / (1.0 + np.exp(-logits))
+    temperature = fit_temperature(logits, targets)
+    after = apply_temperature(logits, temperature)
+
+    assert expected_calibration_error(after, targets) < expected_calibration_error(before, targets)
+    for i in range(targets.shape[1]):  # a positive scalar divide cannot reorder
+        assert np.isclose(
+            roc_auc_score(targets[:, i] > 0.5, before[:, i]),
+            roc_auc_score(targets[:, i] > 0.5, after[:, i]),
+        )
 
 
 # ----------------------------------------------------------------- overprint
