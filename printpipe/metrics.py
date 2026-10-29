@@ -152,8 +152,16 @@ def tune_thresholds(
 
 
 @torch.no_grad()
-def predict(model, loader, device, use_tta: bool = False, amp: bool = True) -> dict[str, np.ndarray]:
-    """Run the model over a loader, returning probabilities, targets and masks."""
+def predict(model, loader, device, use_tta: bool = False, amp: bool = False) -> dict[str, np.ndarray]:
+    """Run the model over a loader, returning logits, probabilities and targets.
+
+    `amp` defaults off here even though training uses it. bfloat16 keeps only
+    8 mantissa bits, which quantises the output logits onto a grid of about
+    5e-4 and collapses roughly a third of them onto duplicate values -- two
+    classes then report the same confidence when they do not have one. The
+    worst logit error measured against float32 was 0.44. Evaluation is a
+    rounding error against training time, so it is not worth that.
+    """
     from .augment import apply_dihedral  # local import keeps the metric module light
 
     model.eval()

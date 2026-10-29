@@ -247,7 +247,7 @@ def evaluate(model, loader, device, cfg: TrainConfig) -> dict[str, float]:
     A crop-level score is still reported, restricted to single-process sheets
     where every class is genuinely supervised.
     """
-    predictions = predict(model, loader, device, use_tta=False, amp=cfg.amp)
+    predictions = predict(model, loader, device, use_tta=False)
     probabilities, targets = predictions["probabilities"], predictions["targets"]
     positions = predictions["positions"]
 
