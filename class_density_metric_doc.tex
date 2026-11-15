@@ -1,0 +1,73 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[margin=2.6cm]{geometry}
+\usepackage{graphicx}
+\usepackage{enumitem}
+\setlist{leftmargin=1.5em, topsep=2pt, itemsep=2pt, parsep=0pt}
+\setlength{\parskip}{4pt}
+\setlength{\parindent}{0pt}
+\newcommand{\hd}[1]{\medskip\textbf{#1}}
+
+\begin{document}
+
+{\large\textbf{What the script does}}
+
+\begin{itemize}
+  \item We have high-res scans of printed sheets and a classifier that
+        recognises our print techniques: Dry-Toner, Liquid-Toner, Offset, Inkjet.
+  \item This script measures how densely each technique
+        covers the image.
+  \item Multi-label: a tile can contain several techniques at once.
+\end{itemize}
+
+\hd{How it works}
+\begin{itemize}
+  \item Cut the scan into $560\times560$ pixel tiles and then analyses each tile on its own.
+  \item For each tile it commbines two maps:
+  \begin{itemize}
+    \item \emph{Ink coverage} --- how much of the tile is printed vs.\ blank paper:
+    \begin{itemize}
+      \item read from the pixels: each ink darkens one colour channel (cyan the red,
+            magenta the green, yellow the blue, black all three), so ink is read off the darkest
+            channel;
+      \item darkest channel, not the sum means overlapping inks aren't double-counted ---
+            it measures area covered, not amount of ink;
+      \item needs a ``white point'' (brightness of blank paper) to measure against, since scanned
+            paper isn't pure white.
+    \end{itemize}
+    \item \emph{Model attention} --- per technique, a heat-map from the classifier showing
+          where it based its decision (rescaled to its own peak).
+  \end{itemize}
+\end{itemize}
+
+\hd{The number}
+\begin{itemize}
+  \item Multiply the two maps returns the ink that sits where the model sees a technique.
+  \item Reported two ways per technique:
+  \begin{itemize}
+    \item coverage --- fraction of the whole tile that is printed and belongs to it;
+    \item share --- of all the ink in the crop, how much is that technique.
+  \end{itemize}
+  \item Each technique also gets a confidence (0--1); below a threshold it's treated as absent and
+        set to zero.
+\end{itemize}
+
+\hd{Result}
+\begin{itemize}
+  \item Annotated crop images --- the detected technique's region outlined and labelled with its
+        coverage, share and confidence.
+\end{itemize}
+
+\hd{Important Setting}
+\begin{itemize}
+  \item Binary vs.\ soft map --- each technique gets its own sharp region (binary), or overlapping
+        techniques share the same ink in proportion to attention.
+\end{itemize}
+
+\hd{Example Image}
+\begin{figure}[htb]
+      \includegraphics[width=0.31\columnwidth]{class\_density\_out2/crops/crop\_00443\_6160\_6720.png}
+\end{figure}
+
+\end{document}
