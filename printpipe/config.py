@@ -179,3 +179,7 @@ class EvalConfig:
     tune_thresholds_on: str = "val"  # per-class thresholds beat a fixed 0.5
     calibrate: bool = True  # temperature-scale the probabilities, fitted on val
     num_workers: int = 8
+    # Where to persist the raw per-crop predictions, if anywhere. A TTA pass
+    # over two splits takes half an hour; anything that wants to re-analyse
+    # those numbers should not have to pay for them twice.
+    dump: str = ""

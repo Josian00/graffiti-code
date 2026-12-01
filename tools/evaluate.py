@@ -14,6 +14,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # run by path or with -m
 
+import numpy as np
 import torch
 from torch.utils.data import DataLoader
 
@@ -72,21 +73,31 @@ def main(cfg: EvalConfig | None = None) -> None:
     # document mean, which silently halves every score.
     validation_loader = _loader(cfg, cfg.tune_thresholds_on)
     validation = predict(model, validation_loader, device, cfg.tta)
+
+    # Temperature scaling, fitted on validation. It divides the logits by a
+    # learned per-class scalar, so it cannot reorder anything and AUC is
+    # untouched -- it only makes the probability mean what it says. Per class
+    # because the classes are differently imbalanced and so differently
+    # over-confident.
+    #
+    # It has to be fitted *before* the thresholds below, not after. A
+    # temperature of 3.6 pulls a probability most of the way back to 0.5, so
+    # tuning thresholds on uncalibrated validation probabilities and then
+    # applying them to calibrated test probabilities compares two different
+    # scales. Thresholds are tuned in whatever space the test split is scored
+    # in, which cost 0.011 document macro-F1 when it was the other way round.
+    temperature = fit_temperature(
+        validation["logits"], validation["targets"], validation["masks"]
+    )
+    print("temperature:", {n: round(float(t), 3) for n, t in zip(SHORT_NAMES, temperature)})
+    if cfg.calibrate:
+        validation["probabilities"] = apply_temperature(validation["logits"], temperature)
+
     pooled_val, pooled_val_targets = aggregate_by_document(
         validation["probabilities"], validation["targets"],
         validation["positions"], validation_loader.dataset.stems,
     )
     document_thresholds = tune_thresholds(pooled_val, pooled_val_targets)
-
-    # Temperature scaling, fitted on validation. It divides the logits by a
-    # learned per-class scalar, so it cannot reorder anything -- AUC and the
-    # thresholds are untouched -- it only makes the probability mean what it
-    # says. Per class because the classes are differently imbalanced and so
-    # differently over-confident.
-    temperature = fit_temperature(
-        validation["logits"], validation["targets"], validation["masks"]
-    )
-    print("temperature:", {n: round(float(t), 3) for n, t in zip(SHORT_NAMES, temperature)})
 
     single_val = ~validation_loader.dataset.is_overprint[validation["positions"]]
     crop_thresholds = tune_thresholds(
@@ -104,6 +115,35 @@ def main(cfg: EvalConfig | None = None) -> None:
         after = expected_calibration_error(results["probabilities"], results["targets"])
         print(f"calibration (crop level):  ECE {before:.4f} -> {after:.4f}   "
               f"above 0.9: {(raw > 0.9).mean():.1%} -> {(results['probabilities'] > 0.9).mean():.1%}")
+
+    # Persisted here, the moment the predictions exist, rather than at the end:
+    # the two TTA passes above cost about half an hour, and no bug further down
+    # should be able to throw them away. Logits are stored raw, with the fitted
+    # temperature beside them, so an offline analysis can reproduce every number
+    # this script prints -- and tune its own document thresholds on validation,
+    # which any comparison of pooling operators has to do for itself.
+    if cfg.dump:
+        arrays = {"temperature": temperature}
+        for name, predictions, loader in (
+            ("val", validation, validation_loader),
+            (cfg.split, results, held_out),
+        ):
+            crops = predictions["positions"]
+            arrays.update({
+                f"{name}_logits": predictions["logits"],
+                f"{name}_targets": predictions["targets"],
+                f"{name}_masks": predictions["masks"],
+                # Cast out of pandas' object dtype. An object array forces
+                # savez to pickle it, and np.load then refuses to read the
+                # file back without allow_pickle.
+                f"{name}_stems": loader.dataset.stems[crops].astype(str),
+                f"{name}_is_overprint": loader.dataset.is_overprint[crops].astype(bool),
+            })
+        path = Path(cfg.dump)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        np.savez_compressed(path, **arrays)
+        print(f"wrote per-crop predictions for val and {cfg.split} to {path}")
+
     overprinted = held_out.dataset.is_overprint[results["positions"]]
 
     # Crop level only on single-process sheets. On an overprinted sheet the
