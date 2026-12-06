@@ -12,27 +12,16 @@ from init_models import model_zoo
 from dataclasses import dataclass
 from typing import Tuple
 
-# Backwards-compatible module-level defaults (not used when passing Config)
-learning_rate = 1e-4
-batch_size = 16
-writer = SummaryWriter(log_dir='paper/SwinT/test_2-100-30_corrected')
-NUM_CLASSES = 4
-epochs = 9999
-weights = True
-multilabel = True
-model_name = "swint"  # Change this to the desired model name
-model_save_path = 'models_paper/swint_paper_test2_corrected.pth'
-model_state_dict_save_path = 'models_paper/swint_best_paper_test2_corrected.pth'
-dataset_csv_path= "F:/paper_crops_100_corrected/labels.csv"
-test_dataset_csv_path = "F:/paper_crops_30_test_corrected/labels.csv"
-device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+# Unused module-level defaults were removed: only `main` and `Config` are
+# imported from here, and one of them constructed a SummaryWriter (and its log
+# directory) as a side effect of importing this module.
 
 
 # Config dataclass (recommended way to pass params)
 @dataclass
 class Config:
     learning_rate: float = 1e-4
-    batch_size: int = 16
+    batch_size: int = 8  # was 16 here while the paper reports 8
     log_dir: str = 'paper/SWinT/test_2-100-30_corrected'
     NUM_CLASSES: int = 4
     epochs: int = 9999
@@ -43,14 +32,36 @@ class Config:
     model_save_path: str = 'models_paper/swint_paper_test2_corrected.pth'
     model_state_dict_save_path: str = 'models_paper/swint_best_paper_test2_corrected.pth'
     dataset_csv_path: str = "F:/paper_crops_100_corrected/labels.csv"
+    # Early stopping and checkpointing select on validation; the test set is
+    # only touched once, by confusion_matrix_metrics.py. These two were swapped.
+    val_dataset_csv_path: str = "F:/paper+_crops_50_validation_final/labels.csv"
     test_dataset_csv_path: str = "F:/paper_crops_30_test_corrected/labels.csv"
 
 
-def make_metrics(num_classes: int, device: torch.device) -> Tuple[torchmetrics.classification.MulticlassF1Score, torchmetrics.classification.MulticlassPrecision, torchmetrics.classification.MulticlassRecall]:
-    modelf1 = torchmetrics.classification.MulticlassF1Score(num_classes=num_classes).to(device)
-    modelprecision = torchmetrics.classification.MulticlassPrecision(num_classes=num_classes).to(device)
-    modelrecall = torchmetrics.classification.MulticlassRecall(num_classes=num_classes).to(device)
-    return modelf1, modelprecision, modelrecall
+def make_metrics(num_classes: int, device: torch.device, multilabel: bool = True):
+    """Metrics matching the task.
+
+    These used to be Multiclass* metrics even in the multilabel case. Fed
+    multi-hot (B, 4) tensors, torchmetrics reads the values 0 and 1 as class
+    indices, so classes 2 and 3 get zero support and vanish from the macro
+    average -- the score became "did you correctly say absent" averaged with
+    "did you correctly say present", reading high and driving both early
+    stopping and the LR scheduler.
+    """
+    if multilabel:
+        family = (
+            torchmetrics.classification.MultilabelF1Score,
+            torchmetrics.classification.MultilabelPrecision,
+            torchmetrics.classification.MultilabelRecall,
+        )
+        return tuple(metric(num_labels=num_classes).to(device) for metric in family)
+
+    family = (
+        torchmetrics.classification.MulticlassF1Score,
+        torchmetrics.classification.MulticlassPrecision,
+        torchmetrics.classification.MulticlassRecall,
+    )
+    return tuple(metric(num_classes=num_classes).to(device) for metric in family)
 
 
 
@@ -71,13 +82,13 @@ def main(cfg: Config = Config()):
     model_save_path = cfg.model_save_path
     model_state_dict_save_path = cfg.model_state_dict_save_path
     dataset_csv_path = cfg.dataset_csv_path
-    test_dataset_csv_path = cfg.test_dataset_csv_path
+    val_dataset_csv_path = cfg.val_dataset_csv_path
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     # create writer and metrics based on cfg
     writer = SummaryWriter(log_dir=cfg.log_dir)
-    modelf1, modelprecision, modelrecall = make_metrics(NUM_CLASSES, device)
+    modelf1, modelprecision, modelrecall = make_metrics(NUM_CLASSES, device, multilabel)
 
     epochs_no_improvement = 0
     best_f1 = 0
@@ -87,14 +98,13 @@ def main(cfg: Config = Config()):
     transform_test = load_transforms(type='test')
 
     try:
-        if multilabel:
-            dataset = LazyMultiLabelCropDataset(csv_file=dataset_csv_path, transform=transform)
-            test_dataset = LazyMultiLabelCropDataset(csv_file=test_dataset_csv_path, transform=transform_test)
-        else:
-            dataset = LazyCropDataset(csv_file=dataset_csv_path, transform=transform)
-            test_dataset = LazyCropDataset(csv_file=test_dataset_csv_path, transform=transform_test)
-        train_dataloader = DataLoader(dataset, batch_size=batch_size, num_workers=1, shuffle=True, pin_memory=True)
-        test_dataloader = DataLoader(test_dataset, batch_size=batch_size, num_workers=1, pin_memory=True)
+        make_dataset = LazyMultiLabelCropDataset if multilabel else LazyCropDataset
+        dataset = make_dataset(csv_file=dataset_csv_path, transform=transform)
+        val_dataset = make_dataset(csv_file=val_dataset_csv_path, transform=transform_test)
+        # num_workers=1 left the GPU waiting on the loader; this machine has 12 threads.
+        loader_args = dict(num_workers=8, pin_memory=True, persistent_workers=True, prefetch_factor=4)
+        train_dataloader = DataLoader(dataset, batch_size=batch_size, shuffle=True, **loader_args)
+        val_dataloader = DataLoader(val_dataset, batch_size=batch_size, **loader_args)
     except Exception as e:
         print(f"Error loading datasets: {e}", flush=True)
         return
@@ -105,61 +115,43 @@ def main(cfg: Config = Config()):
         print(f"Error initializing model {model_name}: {e}", flush=True)
         return
 
-    optimizer = torch.optim.Adam(model.parameters(), lr=learning_rate, weight_decay=1e-4)
-    scheduler = ReduceLROnPlateau(optimizer, mode='max', factor=0.5, patience=3) #, verbose=True
+    # AdamW, as the paper states: torch.optim.Adam(weight_decay=...) is L2
+    # inside Adam, which is not the decoupled decay AdamW applies.
+    optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate, weight_decay=1e-4)
+    scheduler = ReduceLROnPlateau(optimizer, mode='max', factor=0.5, patience=3)
 
     if weights:
         class_weights = calculate_weights(dataset, cfg, device)
     else:
         class_weights = torch.ones(NUM_CLASSES, dtype=torch.float32, device=device)
+
+    metrics = (modelf1, modelprecision, modelrecall)
+    loss_fn = (nn.BCEWithLogitsLoss(pos_weight=class_weights) if multilabel
+               else nn.CrossEntropyLoss(weight=class_weights))
     try:
-        if multilabel:
-            loss_fn = nn.BCEWithLogitsLoss(pos_weight=class_weights) 
+        for t in range(epochs):
+            print(f"Epoch {t+1}\n-------------------------------", flush=True)
+            train_loop(train_dataloader, model, loss_fn, optimizer, t, cfg, writer, metrics, device)
+            val_f1 = eval_loop(val_dataloader, model, loss_fn, t, cfg, writer, metrics, device)
+            # Stepped here on the validation score. It used to be stepped inside
+            # train_loop on the training F1, which rises monotonically, so the
+            # plateau never triggered and the LR stayed at its initial value.
+            scheduler.step(val_f1)
 
-            for t in range(epochs):
-                print(f"Epoch {t+1}\n-------------------------------", flush=True)
-                train_loop(train_dataloader, model, loss_fn, optimizer, t, scheduler, cfg, writer, (modelf1, modelprecision, modelrecall), device)
-                test_f1 = test_loop(test_dataloader, model, loss_fn, t, cfg, writer, (modelf1, modelprecision, modelrecall), device)
-                current_f1 = test_f1
-                if current_f1 > best_f1:
-                    best_f1 = current_f1
-                    epochs_no_improvement = 0
-                    torch.save(model, model_save_path)
-                    torch.save(model.state_dict(), model_state_dict_save_path)
-                else:
-                    epochs_no_improvement += 1
-                    print(f'Epochs witout improvement: {epochs_no_improvement}', flush=True)
-                if epochs_no_improvement >= patience:
-                    print("Early stopping", flush=True)
-                    break
-                writer.add_scalar('epoch', t, 0)
+            if val_f1 > best_f1:
+                best_f1 = val_f1
+                epochs_no_improvement = 0
+                torch.save(model.state_dict(), model_state_dict_save_path)
+            else:
+                epochs_no_improvement += 1
+                print(f'Epochs without improvement: {epochs_no_improvement}', flush=True)
+            if epochs_no_improvement >= patience:
+                print("Early stopping", flush=True)
+                break
+            writer.add_scalar('epoch', t, 0)
 
-            writer.close()
-            print("Done!", flush=True)
-            
-        else:
-            loss_fn = nn.CrossEntropyLoss(weight=class_weights)
-
-            for t in range(epochs):
-                print(f"Epoch {t+1}\n-------------------------------", flush=True)
-                train_loop(train_dataloader, model, loss_fn, optimizer, t, scheduler, cfg, writer, (modelf1, modelprecision, modelrecall), device)
-                test_f1 = test_loop(test_dataloader, model, loss_fn, t, cfg, writer, (modelf1, modelprecision, modelrecall), device)
-                current_f1 = test_f1
-                if current_f1 > best_f1:
-                    best_f1 = current_f1
-                    epochs_no_improvement = 0
-                    torch.save(model, model_save_path)
-                    torch.save(model.state_dict(), model_state_dict_save_path)
-                else:
-                    epochs_no_improvement += 1
-                    print(f'Epochs witout improvement: {epochs_no_improvement}', flush=True)
-                if epochs_no_improvement >= patience:
-                    print("Early stopping", flush=True)
-                    break
-                writer.add_scalar('epoch', t, 0)
-
-            writer.close()
-            print("Done!", flush=True)
+        writer.close()
+        print("Done!", flush=True)
     except Exception as e:
         print(f"Error during training/testing: {e}", flush=True)
         return
@@ -170,7 +162,7 @@ def main(cfg: Config = Config()):
 
     return
 
-def train_loop(dataloader, model, loss_fn, optimizer, epoch, scheduler, cfg: Config, writer: SummaryWriter, metrics: Tuple, device: torch.device):
+def train_loop(dataloader, model, loss_fn, optimizer, epoch, cfg: Config, writer: SummaryWriter, metrics: Tuple, device: torch.device):
     size = len(dataloader.dataset)
     model.train()
     modelf1, modelprecision, modelrecall = metrics
@@ -203,9 +195,10 @@ def train_loop(dataloader, model, loss_fn, optimizer, epoch, scheduler, cfg: Con
         current = batch * cfg.batch_size + len(X)
         correct += (pred_labels == y).float().mean().item() * X.size(0)
 
-    avg_loss = total_loss / size
+    # total_loss sums per-batch means, so it divides by the batch count, not
+    # the sample count -- otherwise the curve rescales with the batch size.
+    avg_loss = total_loss / len(dataloader)
     train_accuracy = correct / size
-    scheduler.step(modelf1.compute())
     write_metrics_to_tensorboard({
         'Loss/Train': avg_loss,
         'Accuracy/Train': train_accuracy,
@@ -218,7 +211,7 @@ def train_loop(dataloader, model, loss_fn, optimizer, epoch, scheduler, cfg: Con
     print(f"Train F1: {modelf1.compute():.4f}", flush=True)
 
 
-def test_loop(dataloader, model, loss_fn, epoch, cfg: Config, writer: SummaryWriter, metrics: Tuple, device: torch.device):
+def eval_loop(dataloader, model, loss_fn, epoch, cfg: Config, writer: SummaryWriter, metrics: Tuple, device: torch.device):
     model.eval()
     modelf1, modelprecision, modelrecall = metrics
     modelf1.reset()
@@ -227,13 +220,13 @@ def test_loop(dataloader, model, loss_fn, epoch, cfg: Config, writer: SummaryWri
 
     size = len(dataloader.dataset)
     num_batches = len(dataloader)
-    test_loss, correct = 0, 0
+    val_loss, correct = 0, 0
     
     with torch.no_grad():
-        for batch, (X, y) in tqdm(enumerate(dataloader), total=len(dataloader), desc="Testing", colour="green", mininterval=10, maxinterval=100):
+        for batch, (X, y) in tqdm(enumerate(dataloader), total=len(dataloader), desc="Validating", colour="green", mininterval=10, maxinterval=100):
             X, y = X.to(device), y.to(device)
             pred = model(X)
-            test_loss += loss_fn(pred, y).item()
+            val_loss += loss_fn(pred, y).item()
             if cfg.multilabel:
                 pred_labels = (torch.sigmoid(pred) > 0.5).int()
             else:
@@ -249,18 +242,18 @@ def test_loop(dataloader, model, loss_fn, epoch, cfg: Config, writer: SummaryWri
             modelprecision.update(pred_labels, y)
             modelrecall.update(pred_labels, y)
 
-    test_loss /= num_batches
+    val_loss /= num_batches
     correct /= size
 
     write_metrics_to_tensorboard({
-        'Loss/Test': test_loss,
-        'Accuracy/Test': correct,
-        'F1/Test': modelf1.compute(),
-        'Precision/Test': modelprecision.compute(),
-        'Recall/Test': modelrecall.compute()
+        'Loss/Val': val_loss,
+        'Accuracy/Val': correct,
+        'F1/Val': modelf1.compute(),
+        'Precision/Val': modelprecision.compute(),
+        'Recall/Val': modelrecall.compute()
     }, epoch, writer)
 
-    print(f"Test F1: {modelf1.compute():.4f}", flush=True)
+    print(f"Val F1: {modelf1.compute():.4f}", flush=True)
     
     return modelf1.compute()
 

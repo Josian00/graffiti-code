@@ -1,6 +1,13 @@
 #Project specific
 models_paper/
 paper/
+class_density_out/
+class_density_out2/
+class_density_convnext_out/
+confidence_map_out/
+sliding_map/
+sliding_vit_map/
+sliding_vit_map2/
 
 # Byte-compiled / optimized / DLL files
 __pycache__/
@@ -209,3 +216,6 @@ cython_debug/
 marimo/_static/
 marimo/_lsp/
 __marimo__/
+
+# training outputs
+runs/
