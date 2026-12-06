@@ -96,18 +96,25 @@ class MultiViewNet(nn.Module):
             images = images.contiguous(memory_format=torch.channels_last)
         return images
 
-    def forward(self, views: torch.Tensor) -> torch.Tensor:
-        """`views` is (batch, num_views, 3, H, W)."""
+    def features(self, views: torch.Tensor) -> torch.Tensor:
+        """The concatenated per-view features the head reads, (batch, width * views).
+
+        Exposed separately because the head is a rank-4 projection of this: the
+        four logits see four directions of it and nothing else. Anything asking
+        whether the remaining dimensions carry information has to start here.
+        """
         batch, count = views.shape[:2]
         if self.share:
             # Fold the views into the batch: one backbone pass for all of them.
             flat = self.backbones[0](self._encode(views.flatten(0, 1)))
-            features = flat.reshape(batch, count * flat.shape[-1])
-        else:
-            features = torch.cat(
-                [net(self._encode(views[:, i])) for i, net in enumerate(self.backbones)], dim=-1
-            )
-        return self.head(features)
+            return flat.reshape(batch, count * flat.shape[-1])
+        return torch.cat(
+            [net(self._encode(views[:, i])) for i, net in enumerate(self.backbones)], dim=-1
+        )
+
+    def forward(self, views: torch.Tensor) -> torch.Tensor:
+        """`views` is (batch, num_views, 3, H, W)."""
+        return self.head(self.features(views))
 
     def head_parameters(self) -> list[nn.Parameter]:
         return list(self.head.parameters())
